@@ -1,0 +1,7 @@
+﻿asset:        hicolor/scalable/com.duanlee.synapse.svg
+title:        Synapse app icon â€” Linux hicolor scalable entry
+author:       Duan Lee (Synapse owner)
+source:       original work, assets/app-icon/synapse-original.png
+license:      MIT (see assets/app-icon/LICENSE.txt)
+added:        2026-12-26 for Duan Lee
+notes:        SVG wrapper embedding the 512 px PNG; master artwork is raster, not a vector trace.

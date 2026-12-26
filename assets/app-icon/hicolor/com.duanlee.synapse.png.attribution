@@ -1,0 +1,7 @@
+﻿asset:        hicolor/com.duanlee.synapse.png
+title:        Synapse app icon â€” Linux hicolor theme (16-512 px)
+author:       Duan Lee (Synapse owner)
+source:       original work, assets/app-icon/synapse-original.png
+license:      MIT (see assets/app-icon/LICENSE.txt)
+added:        2026-12-26 for Duan Lee
+notes:        Full-bleed tile under hicolor/<size>/apps/

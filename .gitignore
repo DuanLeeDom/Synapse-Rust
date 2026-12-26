@@ -1,0 +1,4 @@
+/target
+*.ini
+*.log
+.DS_Store
