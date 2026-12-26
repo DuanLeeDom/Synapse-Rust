@@ -1,63 +1,200 @@
-# Synapse (Rust)
+<p align="center">
+  <img src="assets/app-icon/hicolor/256x256/apps/com.duanlee.synapse.png" width="128" height="128" alt="Synapse icon: an engraved praying mantis on a green tile">
+</p>
 
-Port multiplataforma do **Synapse** (original em Pascal/Lazarus, `C:\Users\Duan\Documents\dev\Synapse`) para **Rust puro**, seguindo as convenções da suite Craft (`storytold`): Rust puro, sem Tauri/Electron/webview, egui/eframe para a interface nativa, indents de 2 espaços e separação clara entre bibliotecas e aplicação.
+<h1 align="center">Synapse</h1>
 
-## Objetivo
+<p align="center">
+  <b>Media automation; the bridge between the web and your timeline, rebuilt in pure Rust.</b><br>
+  Download, convert and prepare video, audio and images for your editor,<br>
+  in a native desktop app written entirely in Rust. Open source and yours.
+</p>
 
-Mesma proposta do original: **a ponte entre a web e a timeline**. Baixar mídia via `yt-dlp`, converter/normalizar via `FFmpeg` e processar imagens via `ImageMagick`, produzindo arquivos prontos para editores não lineares (DaVinci Resolve, Premiere Pro, FilmCraft etc.) em um único fluxo — agora compilando e rodando em **Windows, Linux, macOS e FreeBSD**.
+<p align="center">
+  <img alt="100% Rust" src="https://img.shields.io/badge/100%25-Rust-b7410e?style=flat-square&logo=rust">
+  <img alt="macOS · Windows · Linux · FreeBSD" src="https://img.shields.io/badge/macOS%20%C2%B7%20Windows%20%C2%B7%20Linux%20%C2%B7%20FreeBSD-native-0eb56d?style=flat-square">
+  <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-3a3a3a?style=flat-square">
+  <img alt="Status: port in progress" src="https://img.shields.io/badge/status-port%20in%20progress-d69e2e?style=flat-square">
+</p>
 
-## Arquitetura
+<p align="center">
+  <a href="#features">Features</a> ·
+  <a href="#everything-in-the-box">Everything in the box</a> ·
+  <a href="#built-for-scripts">Scripts</a> ·
+  <a href="#under-the-hood">Under the hood</a> ·
+  <a href="#get-started">Get started</a> ·
+  <a href="#status">Status</a> ·
+  <a href="#license-and-credits">License</a>
+</p>
 
-| Crate | Equivalente Pascal | Responsabilidade |
-|---|---|---|
-| `synapse-core` | `uconfig`, `udependencias`, `udownloadcatalog`, `udownloadmodel`, `uvideoproc`, `uimageformats`, `uversao` | Regras puras: INI, catálogos, decisões de formato/qualidade, construção de argumentos argv |
-| `synapse-runtime` | `uprocessos`, `uupdatercore` | Execução de processos (drenagem de pipes, cancelamento por grupo de processos), HTTP nativo e SHA-256 |
-| `synapse-cli` | — | Interface headless/automação: serta todas as operações sem GUI |
-| `synapse-app` | `umainview` + frames `.lfm` | GUI nativa egui/eframe com as abas do Synapse |
+<br>
 
-### Diferenças em relação ao original (para compatibilidade real entre SOs)
+<table>
+  <tr>
+    <td width="25%" valign="top">
+      <h3>🎬 Made for editors</h3>
+      Profiles for DaVinci Resolve, Premiere Pro, FilmCraft, Kdenlive and more, so files arrive ready for the timeline.
+    </td>
+    <td width="25%" valign="top">
+      <h3>⚡ Native</h3>
+      An egui/eframe interface compiled to machine code. No Electron, no Tauri, no web view.
+    </td>
+    <td width="25%" valign="top">
+      <h3>🧩 One workflow</h3>
+      yt-dlp downloads, FFmpeg converts and ImageMagick processes images, all from the same app.
+    </td>
+    <td width="25%" valign="top">
+      <h3>⌨️ Scriptable</h3>
+      A headless CLI built on the same core crates as the desktop app.
+    </td>
+  </tr>
+</table>
 
-- **Nenhum comando passa por shell.** Todos os argumentos são vetores `argv`, construídos em `synapse-core`.
-- **Drenagem contínua de stdout/stderr** em threads dedicadas — elimina os deadlocks de pipe do `poWaitOnExit`.
-- **Cancelamento por grupo de processos**: `process_group(0)` no Unix (Linux/macOS/FreeBSD) e `CREATE_NEW_PROCESS_GROUP` + `taskkill /T` no Windows, sem depender de Windows Job Objects para matar descendentes.
-- **Atualizador nativo**: HTTP via `reqwest` (rustls) e SHA-256 via `sha2` — sem `curl.exe`, `certutil.exe`, PowerShell nem `sha256sum -a 256` (que era um bug latente no Unix).
-- **Caminhos de configuração**: `dirs::config_dir()` (`%APPDATA%` no Windows, `$XDG_CONFIG_HOME` no Linux, `~/Library/Application Support` no macOS), preservando o formato `synapse.ini` e a seção `[dependencies]`.
-- **Strings UTF-8**: elimina a mosaico de CP1252 dos arquivos `.lfm`.
-- **Instalador multiplataforma**: seleção de `.exe`, `.dmg`/`.pkg` ou `.AppImage`/`.deb`/`.rpm` conforme o SO.
+<br>
 
-## Requisitos externos
+## Features
 
-Os mesmos três do original, localizados automaticamente no PATH ou em `[dependencies]`:
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>From a link to a file</h3>
+      Paste a URL, pick video or audio only, then choose container, codecs, resolution, frame rate and quality. Synapse can hand the download to FFmpeg to deliver the final format.
+      <br><br>
+      Browser cookies or a <code>cookies.txt</code> file are supported when a site requires them.
+    </td>
+    <td width="50%" valign="top">
+      <h3>Ready for your editor</h3>
+      The Media Pipeline tab lists 14 editing profiles with their video formats, audio options and FFmpeg parameters, ready to inspect and copy.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>Images in batch</h3>
+      Drag files into the window and convert them with ImageMagick. Set quality, compression, resizing, metadata removal and lossless mode where the format supports it.
+    </td>
+    <td width="50%" valign="top">
+      <h3>Local video and audio</h3>
+      Drop a file, choose the container and codecs, and convert. Output from the running tool is shown in the built-in console, and tasks can be cancelled.
+    </td>
+  </tr>
+</table>
 
-- `yt-dlp`
-- `ffmpeg` / `ffprobe`
-- `ImageMagick` (`magick`)
+<br>
 
-## Comandos
+## Everything in the box
 
-```bash
-cargo check --workspace
-cargo test --workspace
-cargo clippy --workspace --all-targets
-cargo run -p synapse-cli -- --help
-cargo run -p synapse-app
+<table>
+  <tr>
+    <td width="33%" valign="top">
+      <h4>🎞️ Video and audio</h4>
+      11 containers · 8 video codec options · 8 audio codec options · 9 resolutions. Includes H.264, H.265, VP9, AV1, MJPEG, ProRes, FFV1, AAC, MP3, Opus, Vorbis, FLAC, WAV and ALAC.
+    </td>
+    <td width="33%" valign="top">
+      <h4>🎛️ 14 profiles</h4>
+      DaVinci Resolve (Free and Studio) · Premiere Pro · FilmCraft · Kdenlive · Shotcut · OpenShot · Lightworks (Free and paid) · Flowblade · Cinelerra · Custom · Archive · Web
+    </td>
+    <td width="33%" valign="top">
+      <h4>🖼️ 142 image formats</h4>
+      A searchable catalog with per-format options. Actual read and write support depends on your ImageMagick build.
+    </td>
+  </tr>
+  <tr>
+    <td width="33%" valign="top">
+      <h4>🖥️ Desktop app</h4>
+      Download, Pipeline, Images, Video, Preferences and About tabs, dark and light themes, accent colors and a console.
+    </td>
+    <td width="33%" valign="top">
+      <h4>🩺 Diagnostics</h4>
+      Finds yt-dlp, FFmpeg and ImageMagick on your system and reports their paths and versions.
+    </td>
+    <td width="33%" valign="top">
+      <h4>🔄 Update check</h4>
+      Native HTTPS release lookup, with per-OS asset selection and SHA-256 digest verification in the runtime.
+    </td>
+  </tr>
+</table>
+
+<br>
+
+## Built for scripts
+
+```sh
+# Check the external tools
+cargo run -p synapse-cli -- diagnose
+
+# Download and convert
+cargo run -p synapse-cli -- download "<url>" --container mp4 --codec-video h264 --codec-audio aac
+
+# Convert a local file
+cargo run -p synapse-cli -- convert-video input.mov --container mp4 --codec-video h264
+
+# Convert images in batch
+cargo run -p synapse-cli -- convert-image a.png b.png --formato webp --qualidade 85
+
+# List profiles and formats
+cargo run -p synapse-cli -- profiles
+cargo run -p synapse-cli -- formats
 ```
 
-## Estado atual (port em andamento)
+Command names, options and the interface are currently in Portuguese.
 
-**Implementado e testado:**
+## Under the hood
 
-- `synapse-core`: `synapse.ini` com preservação de `[dependencies]`, resolvedor de dependências, catálogo completo de 11 containers / 8 codecs de vídeo / 8 de áudio / 9 resoluções, modelo de download (harmonizar, validar, `montar_ytdlp`, `montar_ffmpeg`), 14 perfis de editores com geração exata de formatos e opções de áudio, 142 formatos de imagem com recursos e construtor de argumentos, versão e comparação semver.
-- `synapse-runtime`: execução de processos com drenagem contínua de pipes, cancelamento suave (`q`) ou forçado por grupo de processos, captura com timeout; atualizador nativo via `reqwest` + `sha2` com seleção de asset por SO e verificação de digest.
-- `synapse-cli`: `diagnose`, `profiles`, `formats`, `download`, `convert-video`, `convert-image`, `check-update` — todas as operações funcionam sem GUI.
-- `synapse-app`: GUI nativa egui com abas Download Service, Media Pipeline, Image Processor, Video Processor, Preferências e Sobre, execução assíncrona em threads e console de log.
+| Crate | Responsibility |
+|---|---|
+| `synapse-core` | Pure rules: settings, catalogs, format and quality decisions, argument building |
+| `synapse-runtime` | Process execution, cancellation, HTTP and SHA-256 |
+| `synapse-cli` | Headless interface |
+| `synapse-app` | Native egui/eframe desktop interface |
 
-**Ainda não portado do original Pascal (próximas etapas):**
+- **No shell:** every external command receives its arguments as an `argv` vector.
+- **No pipe deadlocks:** stdout and stderr are drained continuously on dedicated threads.
+- **Real cancellation:** process groups on Unix, `taskkill /T` on Windows.
+- **Portable settings:** `synapse.ini` in the platform's configuration directory.
+- **Heritage:** a Rust port of the original Synapse, written in Pascal/Lazarus.
+- **Craft conventions:** pure Rust, egui, 2-space indentation and libraries kept apart from the app.
 
-- Filas persistentes com estados por item (imagem, vídeo local e pipeline) e reordenação por arraste;
-- Pool de 4 threads para geração de miniaturas e serviços `ffprobe`/`identify`;
-- Diálogo de atualização com download em background e lançamento do instalador por plataforma;
-- Fechamento de navegador para liberar banco de cookies no Windows e detecção de GPU (NVENC/AMF/QSV/VAAPI/VideoToolbox);
-- Logos dos editores e catálogo de traduções separado.
+## Get started
 
-> O que está implementado foi verificado com `cargo test` (15 testes), `cargo clippy` (0 avisos), conversão real de imagem (ImageMagick → WebP) e vídeo (FFmpeg → MKV H.264/AAC), e abertura da GUI. Nada é apresentado como concluído além disso.
+You need a Rust toolchain with edition 2024 support, plus these tools on your `PATH`:
+
+- [yt-dlp](https://github.com/yt-dlp/yt-dlp)
+- [FFmpeg](https://ffmpeg.org/) (`ffmpeg` and `ffprobe`)
+- [ImageMagick](https://imagemagick.org/) (`magick`)
+
+```sh
+git clone https://github.com/DuanLeeDom/Synapse-Rust
+cd Synapse-Rust
+cargo run --release -p synapse-app   # the desktop app
+cargo test --workspace               # the test suite
+```
+
+## Status
+
+> [!IMPORTANT]
+> Synapse (Rust) is a **port in progress** and does not yet match the original Pascal app. There are no prebuilt downloads in this repository yet, so build it from source.
+
+Still to be ported:
+
+- Persistent queues with per-item states and drag-to-reorder
+- Thumbnail generation and `ffprobe`/`identify` services
+- Update dialog with background download and installer launch
+- Closing the browser to release its cookie database on Windows, and GPU encoder detection
+- Editor logos and a separate translation catalog
+
+## License and credits
+
+Synapse is licensed under MIT, as declared in `Cargo.toml`. Copyright (c) Duan Lee.
+
+The Figtree and JetBrains Mono fonts keep their own licenses, found in [`assets/fonts/`](assets/fonts/). Icon provenance is documented in [`assets/app-icon/`](assets/app-icon/README.md).
+
+Please download only content you have the right to use, and follow each site's terms.
+
+<sub>Product names belong to their respective owners and are used only to describe compatible workflows. Synapse is an independent project and is not affiliated with or endorsed by ArtCraft, Adobe or Blackmagic Design.</sub>
+
+---
+
+<p align="center">
+  <img src="assets/app-icon/hicolor/64x64/apps/com.duanlee.synapse.png" width="32" height="32" alt=""><br>
+  <sub>Made by <a href="https://github.com/DuanLeeDom">Duan Lee</a>.</sub>
+</p>
