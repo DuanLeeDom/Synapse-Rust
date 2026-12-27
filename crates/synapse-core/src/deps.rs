@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, HashMap};
-use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -83,13 +82,20 @@ impl GerenciadorDependencias {
     self.versoes.clear();
   }
 
+  /// Só devolve executáveis que responderam à consulta de versão.
   pub fn caminho(&mut self, dep: Dependencia) -> Option<PathBuf> {
     if let Some(entrada) = self.cache.get(&dep) {
       return entrada.clone();
     }
-    let encontrado = self.resolver(dep);
-    self.cache.insert(dep, encontrado.clone());
-    encontrado
+    let encontrado = self
+      .candidatos(dep)
+      .into_iter()
+      .filter(|c| e_executavel(c))
+      .find_map(|c| testar(dep, &c).map(|v| (c, v)));
+    let (caminho, versao) = encontrado.unzip();
+    self.versoes.insert(dep, versao);
+    self.cache.insert(dep, caminho.clone());
+    caminho
   }
 
   pub fn localizado(&mut self, dep: Dependencia) -> bool {
@@ -104,22 +110,8 @@ impl GerenciadorDependencias {
   }
 
   pub fn versao(&mut self, dep: Dependencia) -> Option<String> {
-    if let Some(v) = self.versoes.get(&dep) {
-      return v.clone();
-    }
-    let versao = self.caminho(dep).and_then(|exe| {
-      let mut comando = Command::new(exe);
-      #[cfg(windows)]
-      std::os::windows::process::CommandExt::creation_flags(&mut comando, 0x0800_0000);
-      let saida = comando
-        .arg(dep.argumento_versao())
-        .output()
-        .ok()?;
-      let texto = String::from_utf8_lossy(&saida.stdout);
-      Some(texto.lines().next()?.trim().to_string())
-    });
-    self.versoes.insert(dep, versao.clone());
-    versao
+    self.caminho(dep)?;
+    self.versoes.get(&dep).cloned().flatten()
   }
 
   pub fn diagnostico(&mut self) -> String {
@@ -138,112 +130,99 @@ impl GerenciadorDependencias {
     out
   }
 
-  fn resolver(&self, dep: Dependencia) -> Option<PathBuf> {
-    // 1. Override do [dependencies] no synapse.ini
-    if let Some(override_str) = self.overrides.get(dep.chave()) {
-      let p = PathBuf::from(override_str);
-      if e_executavel(&p) {
-        return Some(p);
-      }
+  /// Candidatos em ordem de prioridade, sem depender só da pasta atual.
+  fn candidatos(&self, dep: Dependencia) -> Vec<PathBuf> {
+    let mut lista = Vec::new();
+    if let Some(manual) = self.overrides.get(dep.chave()) {
+      lista.push(PathBuf::from(manual));
     }
-
-    // 2. Pastas locais: tools/<chave>/bin, tools/<chave>, tools, <base_dir>
-    let chave = dep.chave();
-    let pastas = [
-      self.base_dir.join("tools").join(chave).join("bin"),
-      self.base_dir.join("tools").join(chave),
-      self.base_dir.join("tools"),
-      self.base_dir.clone(),
-    ];
-    for pasta in &pastas {
-      for nome in dep.nomes() {
-        let candidato = pasta.join(nome);
-        if e_executavel(&candidato) {
-          return Some(candidato);
-        }
-      }
+    let mut pastas = Vec::new();
+    pastas.extend(pasta_ferramentas());
+    let exe_dir = std::env::current_exe()
+      .ok()
+      .and_then(|e| e.parent().map(Path::to_path_buf));
+    for base in exe_dir.into_iter().chain([self.base_dir.clone()]) {
+      pastas.push(base.join("tools").join(dep.chave()).join("bin"));
+      pastas.push(base.join("tools").join(dep.chave()));
+      pastas.push(base.join("tools"));
+      pastas.push(base);
     }
-
-    // 3. PATH do sistema
-    let path_var = std::env::var_os("PATH")?;
-    let mut pastas: Vec<_> = std::env::split_paths(&path_var).collect();
-    // Apps abertos pelo Finder não herdam o PATH do Homebrew.
-    if cfg!(target_os = "macos") {
-      pastas.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(std::path::PathBuf::from));
+    if let Some(path) = std::env::var_os("PATH") {
+      pastas.extend(std::env::split_paths(&path));
+    }
+    // Locais comuns que atalhos e o Finder não incluem no PATH.
+    let var = |nome: &str| std::env::var_os(nome).map(PathBuf::from);
+    if cfg!(windows) {
+      pastas.extend(var("LOCALAPPDATA").map(|p| p.join("Microsoft/WinGet/Links")));
+      pastas.extend(var("ProgramData").map(|p| p.join("chocolatey/bin")));
+      pastas.extend(var("USERPROFILE").map(|p| p.join("scoop/shims")));
+    } else {
+      pastas.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].map(PathBuf::from));
+      pastas.extend(var("HOME").map(|p| p.join(".local/bin")));
     }
     for pasta in pastas {
-      for nome in dep.nomes() {
-        let candidato = pasta.join(nome);
-        if e_executavel(&candidato) {
-          return Some(candidato);
-        }
-      }
+      lista.extend(dep.nomes().iter().map(|nome| pasta.join(nome)));
     }
-    None
+    lista
   }
+}
+
+/// Pasta por usuário (sem exigir administrador) para ferramentas instaladas pelo Synapse.
+pub fn pasta_ferramentas() -> Option<PathBuf> {
+  let var = |nome: &str| std::env::var_os(nome).map(PathBuf::from);
+  let base = if cfg!(windows) {
+    var("LOCALAPPDATA")
+  } else if cfg!(target_os = "macos") {
+    var("HOME").map(|h| h.join("Library/Application Support"))
+  } else {
+    var("XDG_DATA_HOME").or_else(|| var("HOME").map(|h| h.join(".local/share")))
+  };
+  base.map(|b| b.join("Synapse").join("tools"))
+}
+
+fn testar(dep: Dependencia, exe: &Path) -> Option<String> {
+  let mut comando = Command::new(exe);
+  #[cfg(windows)]
+  std::os::windows::process::CommandExt::creation_flags(&mut comando, 0x0800_0000);
+  let saida = comando.arg(dep.argumento_versao()).output().ok()?;
+  if !saida.status.success() {
+    return None;
+  }
+  let linha = String::from_utf8_lossy(&saida.stdout).lines().next()?.trim().to_string();
+  // O convert.exe do Windows não é o ImageMagick.
+  (dep != Dependencia::ImageMagick || linha.contains("ImageMagick")).then_some(linha)
 }
 
 fn e_executavel(caminho: &Path) -> bool {
   if !caminho.is_file() {
     return false;
   }
-  if cfg!(windows) {
-    let nome = caminho
-      .file_name()
-      .and_then(|n| n.to_str())
-      .unwrap_or("")
-      .to_ascii_lowercase();
-    nome.contains(".exe") || nome.contains(".cmd") || nome.contains(".bat")
-  } else {
-    true
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(caminho).is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+  }
+  #[cfg(not(unix))]
+  {
+    caminho
+      .extension()
+      .and_then(|e| e.to_str())
+      .is_some_and(|e| ["exe", "cmd", "bat"].iter().any(|x| e.eq_ignore_ascii_case(x)))
   }
 }
 
-/// Divide uma linha de argumentos respeitando aspas (compatível com DividirArgumentos).
-pub fn dividir_argumentos(s: &str) -> Vec<String> {
-  let mut args = Vec::new();
-  let mut atual = String::new();
-  let mut aspas: Option<char> = None;
-  let mut escapado = false;
-  for c in s.chars() {
-    if escapado {
-      atual.push(c);
-      escapado = false;
-      continue;
-    }
-    match c {
-      '\\' if cfg!(windows) && aspas == Some('"') => escapado = true,
-      '"' | '\'' => match aspas {
-        Some(a) if a == c => aspas = None,
-        None => aspas = Some(c),
-        _ => atual.push(c),
-      },
-      c if c.is_whitespace() && aspas.is_none() => {
-        if !atual.is_empty() {
-          args.push(std::mem::take(&mut atual));
-        }
-      }
-      _ => atual.push(c),
-    }
-  }
-  if !atual.is_empty() {
-    args.push(atual);
-  }
-  args
-}
+#[cfg(all(test, unix))]
+mod testes_execucao {
+  use super::*;
+  use std::os::unix::fs::PermissionsExt;
 
-pub fn juntar_argumentos(args: &[String]) -> OsString {
-  args.iter().fold(OsString::new(), |mut acc, a| {
-    if !acc.is_empty() {
-      acc.push(" ");
-    }
-    if a.contains(' ') || a.contains('"') {
-      acc.push("\"");
-      acc.push(a.replace('"', "\\\""));
-      acc.push("\"");
-    } else {
-      acc.push(a);
-    }
-    acc
-  })
+  #[test]
+  fn recusa_executavel_quebrado() {
+    let exe = std::env::temp_dir().join(format!("synapse-quebrado-{}", std::process::id()));
+    fs::write(&exe, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(e_executavel(&exe));
+    assert!(testar(Dependencia::YtDlp, &exe).is_none());
+    fs::remove_file(exe).unwrap();
+  }
 }

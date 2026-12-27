@@ -1,6 +1,7 @@
 // Sem janela de console no Windows nas versões de distribuição.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod andamento;
+mod atualizacao;
 mod queue;
 mod theme;
 mod views;
@@ -203,6 +204,7 @@ pub struct App {
   pub formato_perfil: usize,
   pub estado: Estado,
   pub fila: queue::Fila,
+  pub atualizacao: atualizacao::Atualizacao,
   pub aviso: String,
   pub sucesso: String,
 }
@@ -282,6 +284,7 @@ impl App {
       formato_perfil: 0,
       estado: Estado::novo(),
       fila: queue::Fila::default(),
+      atualizacao: Default::default(),
       aviso: String::new(),
       sucesso: String::new(),
     };
@@ -646,6 +649,10 @@ impl eframe::App for App {
     }
     self.atualizar_previews(ctx);
     self.avancar_fila();
+    let falta_ytdlp = !self.verificando_deps && !self.dep_localizada(Dependencia::YtDlp);
+    if self.atualizacao.painel(ctx, falta_ytdlp, self.estado.ocupado) {
+      self.atualizar_dependencias_async();
+    }
     if self.estado.ocupado || self.verificando_deps || self.tem_previews_pendentes() {
       // Atualiza em cadência suave (~12Hz) enquanto trabalha; zero uso em repouso.
       ctx.request_repaint_after(std::time::Duration::from_millis(80));

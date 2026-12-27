@@ -3621,6 +3621,7 @@ dependencies = [
  "reqwest",
  "rfd",
  "serde_json",
+ "sha2",
  "synapse-core",
  "synapse-runtime",
  "winresource",
