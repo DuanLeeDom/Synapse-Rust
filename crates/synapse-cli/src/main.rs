@@ -146,6 +146,7 @@ fn main() -> Result<()> {
       };
       o.harmonizar();
       o.validar(ffmpeg.is_some()).map_err(anyhow::Error::msg)?;
+      cfg.validar_cookies().map_err(anyhow::Error::msg)?;
       std::fs::create_dir_all(&o.pasta)?;
       std::fs::create_dir_all(o.pasta_temporaria())?;
 

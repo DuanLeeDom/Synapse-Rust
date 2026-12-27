@@ -1,10 +1,14 @@
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
-use eframe::egui::{self, Align2, CornerRadius, FontFamily, FontId, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use eframe::egui::{
+  self, Align2, CornerRadius, FontFamily, FontId, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
+};
 use synapse_core::catalog::{self, CodecAudio, CodecVideo, Container};
 use synapse_core::deps::Dependencia;
-use synapse_core::download_model::{EscolhaFps, EscolhaNome, EscolhaResolucao, MetodoDownload, ModoConteudo, ModoQualidadeVideo};
+use synapse_core::download_model::{
+  EscolhaFps, EscolhaNome, EscolhaResolucao, MetodoDownload, ModoConteudo, ModoQualidadeVideo,
+};
 use synapse_core::image_formats;
 use synapse_core::version::{URL_DOCS, URL_RELEASES, VERSAO_APP};
 use synapse_core::video_proc;
@@ -126,7 +130,11 @@ pub fn render_top_bar(app: &mut App, ctx: &egui::Context, t: &Tokens) {
             format!("{ok}/{total} deps")
           };
           let font = FontId::new(12.0, fam_semibold());
-          let tw = ui.painter().layout_no_wrap(label.clone(), font.clone(), t.ink).size().x;
+          let tw = ui
+            .painter()
+            .layout_no_wrap(label.clone(), font.clone(), t.ink)
+            .size()
+            .x;
           let (rect, resp) = ui.allocate_exact_size(vec2(tw + 28.0, 30.0), Sense::click());
           let active = app.aba == Aba::Sobre;
           let fill = if active {
@@ -144,17 +152,27 @@ pub fn render_top_bar(app: &mut App, ctx: &egui::Context, t: &Tokens) {
             t.line
           };
           ui.painter().rect_filled(rect, CornerRadius::ZERO, fill);
-          ui.painter().rect_stroke(rect, CornerRadius::ZERO, Stroke::new(1.0_f32, border), StrokeKind::Inside);
+          ui.painter().rect_stroke(
+            rect,
+            CornerRadius::ZERO,
+            Stroke::new(1.0_f32, border),
+            StrokeKind::Inside,
+          );
           if active {
             widgets::paint_underline(ui.painter(), rect, t.accent);
           }
-          ui.painter().circle_filled(pos2(rect.left() + 10.0, rect.center().y), 3.0, dot_color);
+          ui.painter()
+            .circle_filled(pos2(rect.left() + 10.0, rect.center().y), 3.0, dot_color);
           ui.painter().text(
             pos2(rect.left() + 19.0, rect.center().y),
             Align2::LEFT_CENTER,
             &label,
             font,
-            if active || resp.hovered() { t.ink_strong } else { t.muted },
+            if active || resp.hovered() {
+              t.ink_strong
+            } else {
+              t.muted
+            },
           );
           if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -171,7 +189,10 @@ pub fn render_top_bar(app: &mut App, ctx: &egui::Context, t: &Tokens) {
       // Borda inferior de 1px estilo ArtCraft
       let rect = ui.max_rect();
       ui.painter().line_segment(
-        [pos2(rect.left() - 16.0, rect.bottom()), pos2(rect.right() + 16.0, rect.bottom())],
+        [
+          pos2(rect.left() - 16.0, rect.bottom()),
+          pos2(rect.right() + 16.0, rect.bottom()),
+        ],
         Stroke::new(1.0_f32, t.border_top_bar_edge),
       );
     });
@@ -202,13 +223,18 @@ pub fn render_bottom_console(app: &mut App, ctx: &egui::Context, t: &Tokens) {
             t.good
           };
           let (dot_rect, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
-          ui.painter().circle_filled(dot_rect.center(), 3.2, dot_color);
+          ui.painter()
+            .circle_filled(dot_rect.center(), 3.2, dot_color);
 
           let status = app.estado.status_texto.clone();
           ui.label(
             egui::RichText::new(status)
               .font(FontId::new(12.0, fam_medium()))
-              .color(if app.estado.ultimo_erro { t.bad } else { t.muted }),
+              .color(if app.estado.ultimo_erro {
+                t.bad
+              } else {
+                t.muted
+              }),
           );
 
           if app.estado.ocupado {
@@ -221,15 +247,22 @@ pub fn render_bottom_console(app: &mut App, ctx: &egui::Context, t: &Tokens) {
           let count = app.estado.log.lock().expect("log").len();
           ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            let toggle_txt = if app.console_aberto { "Ocultar" } else { "Console" };
-            if widgets::action_button(ui, t, toggle_txt, ButtonStyle::Subtle, 64.0, 22.0).clicked() {
+            let toggle_txt = if app.console_aberto {
+              "Ocultar"
+            } else {
+              "Console"
+            };
+            if widgets::action_button(ui, t, toggle_txt, ButtonStyle::Subtle, 64.0, 22.0).clicked()
+            {
               app.console_aberto = !app.console_aberto;
             }
             if app.console_aberto {
-              if widgets::action_button(ui, t, "Limpar", ButtonStyle::Subtle, 52.0, 22.0).clicked() {
+              if widgets::action_button(ui, t, "Limpar", ButtonStyle::Subtle, 52.0, 22.0).clicked()
+              {
                 app.estado.log.lock().expect("log").clear();
               }
-              if widgets::action_button(ui, t, "Copiar", ButtonStyle::Subtle, 52.0, 22.0).clicked() {
+              if widgets::action_button(ui, t, "Copiar", ButtonStyle::Subtle, 52.0, 22.0).clicked()
+              {
                 let txt = app.estado.log.lock().expect("log").join("\n");
                 ui.ctx().copy_text(txt);
               }
@@ -352,7 +385,8 @@ fn view_download(app: &mut App, ui: &mut Ui, t: &Tokens) {
     "Download Service",
     "Cole a URL, escolha o método e o formato. O arquivo sai pronto para a timeline.",
     |ui| {
-      if widgets::icon_button(ui, t, Icon::Folder, false, 30.0, "Abrir pasta de destino").clicked() {
+      if widgets::icon_button(ui, t, Icon::Folder, false, 30.0, "Abrir pasta de destino").clicked()
+      {
         let _ = open::that(&pasta_abrir);
       }
     },
@@ -416,7 +450,14 @@ fn view_download(app: &mut App, ui: &mut Ui, t: &Tokens) {
         (EscolhaNome::Padrao, "Padrão Synapse (data/hora)".into()),
         (EscolhaNome::Definir, "Definir nome personalizado".into()),
       ];
-      widgets::combo_field(ui, t, "dl_nome_modo", "Nome do arquivo", &mut app.download.escolha_nome, &nomes);
+      widgets::combo_field(
+        ui,
+        t,
+        "dl_nome_modo",
+        "Nome do arquivo",
+        &mut app.download.escolha_nome,
+        &nomes,
+      );
       if app.download.escolha_nome == EscolhaNome::Definir {
         ui.add_space(8.0);
         widgets::hud_label(ui, t, "Nome personalizado");
@@ -434,7 +475,17 @@ fn view_download(app: &mut App, ui: &mut Ui, t: &Tokens) {
 
     // Card 2: Método, Conteúdo e Formatos
     widgets::card(ui, t, |ui| {
-      widgets::card_title(ui, t, "Método e formato", Some("Configure o fluxo de saída e os codecs."));
+      let somente_ytdlp = app.download.metodo == MetodoDownload::YtDlp;
+      widgets::card_title(
+        ui,
+        t,
+        "Método e formato",
+        Some(if somente_ytdlp {
+          "Escolha formatos disponíveis na origem; não há recodificação neste método."
+        } else {
+          "Configure o fluxo de saída e os codecs."
+        }),
+      );
       ui.add_space(10.0);
 
       widgets::hud_label(ui, t, "Método de download");
@@ -465,31 +516,75 @@ fn view_download(app: &mut App, ui: &mut Ui, t: &Tokens) {
       );
       app.download.harmonizar();
 
+      if somente_ytdlp {
+        ui.add_space(6.0);
+        ui.label(
+          egui::RichText::new(
+            "Codec e resolução filtram formatos já publicados, sem recodificação. Mesclar/remuxar pode exigir FFmpeg; conversão, FPS e qualidade de saída exigem yt-dlp + FFmpeg.",
+          )
+          .color(t.muted),
+        );
+      }
+
       ui.add_space(12.0);
       let col_w = ((ui.available_width() - 12.0) * 0.5).max(80.0);
       ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 12.0;
         let pode_cont = app.download.pode_escolher_container();
+        let formato_audio_original = somente_ytdlp
+          && app.download.modo_conteudo == ModoConteudo::Audio
+          && app.download.codec_audio == CodecAudio::Original;
         ui.allocate_ui(vec2(col_w, 52.0), |ui| {
-          ui.add_enabled_ui(pode_cont, |ui| {
-            let containers: Vec<(Container, String)> = app
-              .download
-              .containers_disponiveis()
-              .into_iter()
-              .map(|c| (c, catalog::container(c).rotulo.to_string()))
-              .collect();
-            widgets::combo_field(ui, t, "dl_cont", "Container", &mut app.download.container, &containers);
-          });
+          if formato_audio_original {
+            ui.vertical(|ui| {
+              widgets::hud_label(ui, t, "Formato de origem");
+              ui.label("Mantido como publicado");
+            });
+          } else {
+            ui.add_enabled_ui(pode_cont, |ui| {
+              let containers: Vec<(Container, String)> = app
+                .download
+                .containers_disponiveis()
+                .into_iter()
+                .map(|c| (c, catalog::container(c).rotulo.to_string()))
+                .collect();
+              widgets::combo_field(
+                ui,
+                t,
+                "dl_cont",
+                if somente_ytdlp {
+                  "Formato/container preferido"
+                } else {
+                  "Container"
+                },
+                &mut app.download.container,
+                &containers,
+              );
+            });
+          }
         });
 
         let pode_vid = app.download.pode_escolher_codec_video();
         ui.allocate_ui(vec2(col_w, 52.0), |ui| {
           ui.add_enabled_ui(pode_vid, |ui| {
-            let videos: Vec<(CodecVideo, String)> = (0..=7)
-              .filter_map(CodecVideo::from_index)
+            let videos: Vec<(CodecVideo, String)> = app
+              .download
+              .codecs_video_disponiveis()
+              .into_iter()
               .map(|c| (c, catalog::codec_video(c).rotulo.to_string()))
               .collect();
-            widgets::combo_field(ui, t, "dl_cvid", "Codec de vídeo", &mut app.download.codec_video, &videos);
+            widgets::combo_field(
+              ui,
+              t,
+              "dl_cvid",
+              if somente_ytdlp {
+                "Preferência de vídeo"
+              } else {
+                "Codec de vídeo"
+              },
+              &mut app.download.codec_video,
+              &videos,
+            );
           });
         });
       });
@@ -500,11 +595,24 @@ fn view_download(app: &mut App, ui: &mut Ui, t: &Tokens) {
         let pode_aud = app.download.pode_escolher_codec_audio();
         ui.allocate_ui(vec2(col_w, 52.0), |ui| {
           ui.add_enabled_ui(pode_aud, |ui| {
-            let audios: Vec<(CodecAudio, String)> = (0..=7)
-              .filter_map(CodecAudio::from_index)
+            let audios: Vec<(CodecAudio, String)> = app
+              .download
+              .codecs_audio_disponiveis()
+              .into_iter()
               .map(|c| (c, catalog::codec_audio(c).rotulo.to_string()))
               .collect();
-            widgets::combo_field(ui, t, "dl_caud", "Codec de áudio", &mut app.download.codec_audio, &audios);
+            widgets::combo_field(
+              ui,
+              t,
+              "dl_caud",
+              if somente_ytdlp {
+                "Preferência de áudio"
+              } else {
+                "Codec de áudio"
+              },
+              &mut app.download.codec_audio,
+              &audios,
+            );
           });
         });
 
@@ -516,7 +624,14 @@ fn view_download(app: &mut App, ui: &mut Ui, t: &Tokens) {
               (EscolhaResolucao::Predefinida, "Predefinida".into()),
               (EscolhaResolucao::Personalizada, "Personalizada".into()),
             ];
-            widgets::combo_field(ui, t, "dl_res", "Resolução", &mut app.download.resolucao, &res);
+            widgets::combo_field(
+              ui,
+              t,
+              "dl_res",
+              "Resolução",
+              &mut app.download.resolucao,
+              &res,
+            );
           });
         });
       });
@@ -532,15 +647,30 @@ fn view_download(app: &mut App, ui: &mut Ui, t: &Tokens) {
                 .enumerate()
                 .map(|(i, r)| (i as i32, r.rotulo.to_string()))
                 .collect();
-              widgets::combo_field(ui, t, "dl_altura", "Altura", &mut app.download.indice_res, &resolucoes);
+              widgets::combo_field(
+                ui,
+                t,
+                "dl_altura",
+                "Altura",
+                &mut app.download.indice_res,
+                &resolucoes,
+              );
             } else if app.download.resolucao == EscolhaResolucao::Personalizada {
               ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
                 widgets::hud_label(ui, t, "Dimensões (L × A)");
                 ui.horizontal(|ui| {
-                  ui.add(egui::DragValue::new(&mut app.download.largura).range(0..=7680).suffix("px"));
+                  ui.add(
+                    egui::DragValue::new(&mut app.download.largura)
+                      .range(0..=7680)
+                      .suffix("px"),
+                  );
                   ui.label("×");
-                  ui.add(egui::DragValue::new(&mut app.download.altura).range(0..=4320).suffix("px"));
+                  ui.add(
+                    egui::DragValue::new(&mut app.download.altura)
+                      .range(0..=4320)
+                      .suffix("px"),
+                  );
                 });
               });
             }
@@ -564,7 +694,14 @@ fn view_download(app: &mut App, ui: &mut Ui, t: &Tokens) {
             .iter()
             .map(|&f| (f, format!("{f} fps")))
             .collect();
-          widgets::combo_field(ui, t, "dl_fps_val", "Taxa de quadros", &mut app.download.fps_valor, &opcoes);
+          widgets::combo_field(
+            ui,
+            t,
+            "dl_fps_val",
+            "Taxa de quadros",
+            &mut app.download.fps_valor,
+            &opcoes,
+          );
         }
       }
     });
@@ -573,7 +710,11 @@ fn view_download(app: &mut App, ui: &mut Ui, t: &Tokens) {
     let faixa_v = catalog::faixa_video(app.download.codec_video);
     let faixa_a = catalog::faixa_audio(app.download.codec_audio);
     let aceita_br = catalog::codec_video(app.download.codec_video).aceita_taxa_bits;
-    if (faixa_v.is_some() && app.download.modo_conteudo == ModoConteudo::Video) || faixa_a.is_some() || aceita_br {
+    if app.download.metodo == MetodoDownload::YtDlpFfmpeg
+      && ((faixa_v.is_some() && app.download.modo_conteudo == ModoConteudo::Video)
+        || faixa_a.is_some()
+        || aceita_br)
+    {
       ui.add_space(14.0);
       widgets::card(ui, t, |ui| {
         widgets::card_title(ui, t, "Qualidade e taxa de bits", None);
@@ -600,18 +741,30 @@ fn view_download(app: &mut App, ui: &mut Ui, t: &Tokens) {
             ui.horizontal(|ui| {
               widgets::hud_label(ui, t, "Taxa de bits (vídeo)");
               ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(egui::RichText::new(format!("{} kbps", app.download.taxa_bits_video)).font(FontId::new(12.0, FontFamily::Monospace)).color(t.accent_ink));
+                ui.label(
+                  egui::RichText::new(format!("{} kbps", app.download.taxa_bits_video))
+                    .font(FontId::new(12.0, FontFamily::Monospace))
+                    .color(t.accent_ink),
+                );
               });
             });
-            ui.add(egui::Slider::new(&mut app.download.taxa_bits_video, 100..=20000).show_value(false));
+            ui.add(
+              egui::Slider::new(&mut app.download.taxa_bits_video, 100..=20000).show_value(false),
+            );
           } else if let Some((min, max, _)) = faixa_v {
             ui.horizontal(|ui| {
               widgets::hud_label(ui, t, "Qualidade de vídeo");
               ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(egui::RichText::new(format!("{}", app.download.qualidade_video)).font(FontId::new(12.0, FontFamily::Monospace)).color(t.accent_ink));
+                ui.label(
+                  egui::RichText::new(format!("{}", app.download.qualidade_video))
+                    .font(FontId::new(12.0, FontFamily::Monospace))
+                    .color(t.accent_ink),
+                );
               });
             });
-            ui.add(egui::Slider::new(&mut app.download.qualidade_video, min..=max).show_value(false));
+            ui.add(
+              egui::Slider::new(&mut app.download.qualidade_video, min..=max).show_value(false),
+            );
           }
           ui.add_space(6.0);
         }
@@ -620,7 +773,11 @@ fn view_download(app: &mut App, ui: &mut Ui, t: &Tokens) {
           ui.horizontal(|ui| {
             widgets::hud_label(ui, t, "Qualidade de áudio");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-              ui.label(egui::RichText::new(format!("{}", app.download.qualidade_audio)).font(FontId::new(12.0, FontFamily::Monospace)).color(t.accent_ink));
+              ui.label(
+                egui::RichText::new(format!("{}", app.download.qualidade_audio))
+                  .font(FontId::new(12.0, FontFamily::Monospace))
+                  .color(t.accent_ink),
+              );
             });
           });
           ui.add(egui::Slider::new(&mut app.download.qualidade_audio, min..=max).show_value(false));
@@ -647,7 +804,26 @@ fn view_download(app: &mut App, ui: &mut Ui, t: &Tokens) {
         MetodoDownload::YtDlp => "Somente yt-dlp",
         MetodoDownload::YtDlpFfmpeg => "yt-dlp + FFmpeg",
       };
-      let cont_str = catalog::container(app.download.container).rotulo;
+      let formato_audio_original = app.download.metodo == MetodoDownload::YtDlp
+        && app.download.modo_conteudo == ModoConteudo::Audio
+        && app.download.codec_audio == CodecAudio::Original;
+      let cont_str = if formato_audio_original {
+        "Original da fonte"
+      } else {
+        catalog::container(app.download.container).rotulo
+      };
+      let video_label = if app.download.metodo == MetodoDownload::YtDlp
+        && app.download.modo_conteudo == ModoConteudo::Video
+      {
+        "Vídeo (origem)"
+      } else {
+        "Vídeo"
+      };
+      let audio_label = if app.download.metodo == MetodoDownload::YtDlp {
+        "Áudio (origem)"
+      } else {
+        "Áudio"
+      };
       let vid_str = if app.download.modo_conteudo == ModoConteudo::Audio {
         "Desativado"
       } else {
@@ -660,7 +836,9 @@ fn view_download(app: &mut App, ui: &mut Ui, t: &Tokens) {
           .get(app.download.indice_res as usize)
           .map(|r| r.rotulo.to_string())
           .unwrap_or_else(|| "Predefinida".into()),
-        EscolhaResolucao::Personalizada => format!("{}×{}", app.download.largura, app.download.altura),
+        EscolhaResolucao::Personalizada => {
+          format!("{}×{}", app.download.largura, app.download.altura)
+        }
       };
       let fps_str = match app.download.fps {
         EscolhaFps::Original => "Original".into(),
@@ -674,11 +852,21 @@ fn view_download(app: &mut App, ui: &mut Ui, t: &Tokens) {
 
       widgets::kv_row(ui, t, "Método", metodo_str, false);
       ui.add_space(6.0);
-      widgets::kv_row(ui, t, "Container", cont_str, true);
+      widgets::kv_row(
+        ui,
+        t,
+        if formato_audio_original {
+          "Formato da fonte"
+        } else {
+          "Container"
+        },
+        cont_str,
+        true,
+      );
       ui.add_space(6.0);
-      widgets::kv_row(ui, t, "Vídeo", vid_str, false);
+      widgets::kv_row(ui, t, video_label, vid_str, false);
       ui.add_space(6.0);
-      widgets::kv_row(ui, t, "Áudio", aud_str, false);
+      widgets::kv_row(ui, t, audio_label, aud_str, false);
       ui.add_space(6.0);
       widgets::kv_row(ui, t, "Resolução", &res_str, false);
       ui.add_space(6.0);
@@ -688,12 +876,40 @@ fn view_download(app: &mut App, ui: &mut Ui, t: &Tokens) {
 
       ui.add_space(16.0);
 
-      let pode_iniciar = !app.estado.ocupado;
-      ui.add_enabled_ui(pode_iniciar, |ui| {
-        if widgets::full_button(ui, t, "Baixar e processar", ButtonStyle::Primary, 38.0).clicked() {
-          app.iniciar_download();
+      if let Some(id) = app.fila.editando {
+        widgets::status_pill(ui, t, &format!("EDITANDO ITEM #{id}"), Tone::Accent);
+        ui.add_space(6.0);
+        if widgets::full_button(
+          ui,
+          t,
+          "Salvar alterações do item",
+          ButtonStyle::Primary,
+          38.0,
+        )
+        .clicked()
+        {
+          app.salvar_edicao_fila();
         }
-      });
+        ui.add_space(6.0);
+        if widgets::full_button(ui, t, "Cancelar edição", ButtonStyle::Secondary, 32.0).clicked()
+        {
+          app.cancelar_edicao_fila();
+        }
+      } else {
+        if !app.download.url.trim().is_empty() {
+          ui.label(crate::queue::dominio(&app.download.url));
+          ui.add_space(6.0);
+        }
+        let url_preenchida = !app.download.url.trim().is_empty();
+        if ui
+          .add_enabled_ui(url_preenchida, |ui| {
+            widgets::full_button(ui, t, "Adicionar à fila", ButtonStyle::Primary, 38.0).clicked()
+          })
+          .inner
+        {
+          app.adicionar_a_fila();
+        }
+      }
 
       if app.estado.ocupado {
         ui.add_space(8.0);
@@ -757,6 +973,8 @@ fn view_download(app: &mut App, ui: &mut Ui, t: &Tokens) {
     ui.add_space(14.0);
     draw_right(ui, app);
   }
+  ui.add_space(14.0);
+  crate::queue::painel(app, ui, t);
 }
 
 fn view_pipeline(app: &mut App, ui: &mut Ui, t: &Tokens) {
@@ -767,10 +985,28 @@ fn view_pipeline(app: &mut App, ui: &mut Ui, t: &Tokens) {
     "Perfis e parâmetros FFmpeg exatos otimizados para cada editor não linear.",
     |ui| {
       ui.spacing_mut().item_spacing.x = 6.0;
-      if widgets::icon_button(ui, t, Icon::List, app.modo_pipeline == ModoVisao::Lista, 30.0, "Visualização em lista").clicked() {
+      if widgets::icon_button(
+        ui,
+        t,
+        Icon::List,
+        app.modo_pipeline == ModoVisao::Lista,
+        30.0,
+        "Visualização em lista",
+      )
+      .clicked()
+      {
         app.modo_pipeline = ModoVisao::Lista;
       }
-      if widgets::icon_button(ui, t, Icon::Grid, app.modo_pipeline == ModoVisao::Grade, 30.0, "Visualização em grade").clicked() {
+      if widgets::icon_button(
+        ui,
+        t,
+        Icon::Grid,
+        app.modo_pipeline == ModoVisao::Grade,
+        30.0,
+        "Visualização em grade",
+      )
+      .clicked()
+      {
         app.modo_pipeline = ModoVisao::Grade;
       }
       ui.add_space(4.0);
@@ -797,15 +1033,27 @@ fn view_pipeline(app: &mut App, ui: &mut Ui, t: &Tokens) {
     .collect();
 
   ui.horizontal(|ui| {
-    widgets::hud_label(ui, t, &format!("Editores disponíveis ({})", filtrados.len()));
+    widgets::hud_label(
+      ui,
+      t,
+      &format!("Editores disponíveis ({})", filtrados.len()),
+    );
   });
   ui.add_space(6.0);
 
   if app.modo_pipeline == ModoVisao::Grade {
     let avail = ui.available_width();
-    let cols = if avail >= 960.0 { 3 } else if avail >= 620.0 { 2 } else { 1 };
+    let cols = if avail >= 960.0 {
+      3
+    } else if avail >= 620.0 {
+      2
+    } else {
+      1
+    };
     let gap = 12.0;
-    let card_w = ((avail - gap * (cols as f32 - 1.0)) / cols as f32).floor().max(220.0);
+    let card_w = ((avail - gap * (cols as f32 - 1.0)) / cols as f32)
+      .floor()
+      .max(220.0);
 
     for row in filtrados.chunks(cols) {
       ui.horizontal(|ui| {
@@ -832,7 +1080,12 @@ fn view_pipeline(app: &mut App, ui: &mut Ui, t: &Tokens) {
             t.line
           };
           ui.painter().rect_filled(rect, CornerRadius::ZERO, fill);
-          ui.painter().rect_stroke(rect, CornerRadius::ZERO, Stroke::new(1.0_f32, border), StrokeKind::Inside);
+          ui.painter().rect_stroke(
+            rect,
+            CornerRadius::ZERO,
+            Stroke::new(1.0_f32, border),
+            StrokeKind::Inside,
+          );
           if selected {
             widgets::paint_underline(ui.painter(), rect, t.accent);
           }
@@ -925,14 +1178,30 @@ fn view_pipeline(app: &mut App, ui: &mut Ui, t: &Tokens) {
                   });
                 });
                 ui.allocate_ui(vec2(140.0, 28.0), |ui| {
-                  ui.label(egui::RichText::new(p.alias).font(FontId::new(12.0, FontFamily::Proportional)).color(t.muted));
+                  ui.label(
+                    egui::RichText::new(p.alias)
+                      .font(FontId::new(12.0, FontFamily::Proportional))
+                      .color(t.muted),
+                  );
                 });
                 ui.allocate_ui(vec2(90.0, 28.0), |ui| {
-                  ui.label(egui::RichText::new(format!("{}", p.formatos.len())).font(FontId::new(12.0, FontFamily::Monospace)).color(t.accent_ink));
+                  ui.label(
+                    egui::RichText::new(format!("{}", p.formatos.len()))
+                      .font(FontId::new(12.0, FontFamily::Monospace))
+                      .color(t.accent_ink),
+                  );
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                  let lbl = if selected { "Selecionado" } else { "Inspecionar" };
-                  let st = if selected { ButtonStyle::AccentOutline } else { ButtonStyle::Secondary };
+                  let lbl = if selected {
+                    "Selecionado"
+                  } else {
+                    "Inspecionar"
+                  };
+                  let st = if selected {
+                    ButtonStyle::AccentOutline
+                  } else {
+                    ButtonStyle::Secondary
+                  };
                   if widgets::action_button(ui, t, lbl, st, 92.0, 26.0).clicked() {
                     app.perfil_editor = idx;
                     app.formato_perfil = 0;
@@ -942,7 +1211,10 @@ fn view_pipeline(app: &mut App, ui: &mut Ui, t: &Tokens) {
             });
           let y = ui.cursor().top();
           ui.painter().line_segment(
-            [pos2(ui.min_rect().left(), y), pos2(ui.max_rect().right(), y)],
+            [
+              pos2(ui.min_rect().left(), y),
+              pos2(ui.max_rect().right(), y),
+            ],
             Stroke::new(1.0_f32, t.table_divider),
           );
         }
@@ -964,7 +1236,11 @@ fn view_pipeline(app: &mut App, ui: &mut Ui, t: &Tokens) {
             .font(FontId::new(15.0, fam_bold()))
             .color(t.ink_strong),
         );
-        ui.label(egui::RichText::new(p.obs).font(FontId::new(12.0, FontFamily::Proportional)).color(t.muted));
+        ui.label(
+          egui::RichText::new(p.obs)
+            .font(FontId::new(12.0, FontFamily::Proportional))
+            .color(t.muted),
+        );
       });
     });
 
@@ -975,7 +1251,14 @@ fn view_pipeline(app: &mut App, ui: &mut Ui, t: &Tokens) {
       .enumerate()
       .map(|(i, f)| (i, f.caption.to_string()))
       .collect();
-    widgets::combo_field(ui, t, "pipe_fmt", "Formato do perfil", &mut app.formato_perfil, &formatos);
+    widgets::combo_field(
+      ui,
+      t,
+      "pipe_fmt",
+      "Formato do perfil",
+      &mut app.formato_perfil,
+      &formatos,
+    );
 
     let f = &p.formatos[app.formato_perfil.min(p.formatos.len() - 1)];
     ui.add_space(12.0);
@@ -999,7 +1282,9 @@ fn view_pipeline(app: &mut App, ui: &mut Ui, t: &Tokens) {
             .color(t.ink),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-          if widgets::icon_button(ui, t, Icon::Copy, false, 26.0, "Copiar parâmetros FFmpeg").clicked() {
+          if widgets::icon_button(ui, t, Icon::Copy, false, 26.0, "Copiar parâmetros FFmpeg")
+            .clicked()
+          {
             ui.ctx().copy_text(f.video_params.to_string());
           }
         });
@@ -1007,7 +1292,11 @@ fn view_pipeline(app: &mut App, ui: &mut Ui, t: &Tokens) {
     });
 
     ui.add_space(12.0);
-    widgets::hud_label(ui, t, &format!("Opções de áudio disponíveis ({})", f.audios.len()));
+    widgets::hud_label(
+      ui,
+      t,
+      &format!("Opções de áudio disponíveis ({})", f.audios.len()),
+    );
     ui.add_space(4.0);
     egui::Frame::new()
       .fill(t.sunken)
@@ -1034,7 +1323,9 @@ fn view_pipeline(app: &mut App, ui: &mut Ui, t: &Tokens) {
                     .color(t.accent_ink),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                  if widgets::action_button(ui, t, "Copiar", ButtonStyle::Subtle, 56.0, 22.0).clicked() {
+                  if widgets::action_button(ui, t, "Copiar", ButtonStyle::Subtle, 56.0, 22.0)
+                    .clicked()
+                  {
                     ui.ctx().copy_text(a.params.to_string());
                   }
                 });
@@ -1056,7 +1347,15 @@ fn view_imagens(app: &mut App, ui: &mut Ui, t: &Tokens) {
       if widgets::icon_button(ui, t, Icon::Trash, false, 30.0, "Limpar lista").clicked() {
         app.caminhos_imagem.clear();
       }
-      if widgets::action_button(ui, t, "+ Adicionar arquivos…", ButtonStyle::Primary, 148.0, 30.0).clicked()
+      if widgets::action_button(
+        ui,
+        t,
+        "+ Adicionar arquivos…",
+        ButtonStyle::Primary,
+        148.0,
+        30.0,
+      )
+      .clicked()
         && let Some(lista) = rfd::FileDialog::new().pick_files()
       {
         app.caminhos_imagem.extend(lista);
@@ -1079,7 +1378,11 @@ fn view_imagens(app: &mut App, ui: &mut Ui, t: &Tokens) {
             ui,
             t,
             &format!("{} ARQUIVO(S)", app.caminhos_imagem.len()),
-            if app.caminhos_imagem.is_empty() { Tone::Neutral } else { Tone::Accent },
+            if app.caminhos_imagem.is_empty() {
+              Tone::Neutral
+            } else {
+              Tone::Accent
+            },
           );
         });
       });
@@ -1088,8 +1391,16 @@ fn view_imagens(app: &mut App, ui: &mut Ui, t: &Tokens) {
       if app.caminhos_imagem.is_empty() {
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 220.0), Sense::hover());
         ui.painter().rect_filled(rect, CornerRadius::ZERO, t.sunken);
-        ui.painter().rect_stroke(rect, CornerRadius::ZERO, Stroke::new(1.0_f32, t.line_strong), StrokeKind::Inside);
-        let icon_rect = Rect::from_center_size(pos2(rect.center().x, rect.center().y - 30.0), vec2(38.0, 38.0));
+        ui.painter().rect_stroke(
+          rect,
+          CornerRadius::ZERO,
+          Stroke::new(1.0_f32, t.line_strong),
+          StrokeKind::Inside,
+        );
+        let icon_rect = Rect::from_center_size(
+          pos2(rect.center().x, rect.center().y - 30.0),
+          vec2(38.0, 38.0),
+        );
         widgets::paint_icon(ui.painter(), icon_rect, Icon::Image, t.faint);
         ui.painter().text(
           pos2(rect.center().x, rect.center().y + 10.0),
@@ -1133,14 +1444,28 @@ fn view_imagens(app: &mut App, ui: &mut Ui, t: &Tokens) {
                     .inner_margin(egui::Margin::symmetric(10, 7))
                     .show(ui, |ui| {
                       ui.horizontal(|ui| {
-                        widgets::status_pill(ui, t, if ext.is_empty() { "IMG" } else { &ext }, Tone::Neutral);
+                        widgets::status_pill(
+                          ui,
+                          t,
+                          if ext.is_empty() { "IMG" } else { &ext },
+                          Tone::Neutral,
+                        );
                         ui.label(
                           egui::RichText::new(name)
                             .font(FontId::new(12.5, fam_medium()))
                             .color(t.ink_strong),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                          if widgets::icon_button(ui, t, Icon::Close, false, 22.0, "Remover da fila").clicked() {
+                          if widgets::icon_button(
+                            ui,
+                            t,
+                            Icon::Close,
+                            false,
+                            22.0,
+                            "Remover da fila",
+                          )
+                          .clicked()
+                          {
                             remover = Some(i);
                           }
                         });
@@ -1180,7 +1505,14 @@ fn view_imagens(app: &mut App, ui: &mut Ui, t: &Tokens) {
         })
         .map(|f| (f.chave.to_string(), format!("{} · {}", f.rotulo, f.grupo)))
         .collect();
-      widgets::combo_field(ui, t, "img_fmt_combo", "Formato", &mut app.formato_imagem, &itens);
+      widgets::combo_field(
+        ui,
+        t,
+        "img_fmt_combo",
+        "Formato",
+        &mut app.formato_imagem,
+        &itens,
+      );
 
       let info = image_formats::info(&app.formato_imagem);
       ui.add_space(6.0);
@@ -1204,8 +1536,16 @@ fn view_imagens(app: &mut App, ui: &mut Ui, t: &Tokens) {
       ui.horizontal(|ui| {
         widgets::hud_label(ui, t, "Qualidade");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-          let txt = if app.imagem.qualidade < 0 { "Padrão".into() } else { format!("{}%", app.imagem.qualidade) };
-          ui.label(egui::RichText::new(txt).font(FontId::new(12.0, FontFamily::Monospace)).color(t.accent_ink));
+          let txt = if app.imagem.qualidade < 0 {
+            "Padrão".into()
+          } else {
+            format!("{}%", app.imagem.qualidade)
+          };
+          ui.label(
+            egui::RichText::new(txt)
+              .font(FontId::new(12.0, FontFamily::Monospace))
+              .color(t.accent_ink),
+          );
         });
       });
       ui.add(egui::Slider::new(&mut app.imagem.qualidade, -1..=100).show_value(false));
@@ -1214,8 +1554,16 @@ fn view_imagens(app: &mut App, ui: &mut Ui, t: &Tokens) {
       ui.horizontal(|ui| {
         widgets::hud_label(ui, t, "Compressão");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-          let txt = if app.imagem.compressao < 0 { "Padrão".into() } else { format!("Nível {}", app.imagem.compressao) };
-          ui.label(egui::RichText::new(txt).font(FontId::new(12.0, FontFamily::Monospace)).color(t.accent_ink));
+          let txt = if app.imagem.compressao < 0 {
+            "Padrão".into()
+          } else {
+            format!("Nível {}", app.imagem.compressao)
+          };
+          ui.label(
+            egui::RichText::new(txt)
+              .font(FontId::new(12.0, FontFamily::Monospace))
+              .color(t.accent_ink),
+          );
         });
       });
       ui.add(egui::Slider::new(&mut app.imagem.compressao, -1..=9).show_value(false));
@@ -1229,16 +1577,34 @@ fn view_imagens(app: &mut App, ui: &mut Ui, t: &Tokens) {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
           ui.label(egui::RichText::new("L:").color(t.muted));
-          ui.add(egui::DragValue::new(&mut app.imagem.largura).range(0..=16384).suffix("px"));
+          ui.add(
+            egui::DragValue::new(&mut app.imagem.largura)
+              .range(0..=16384)
+              .suffix("px"),
+          );
           ui.label(egui::RichText::new("A:").color(t.muted));
-          ui.add(egui::DragValue::new(&mut app.imagem.altura).range(0..=16384).suffix("px"));
+          ui.add(
+            egui::DragValue::new(&mut app.imagem.altura)
+              .range(0..=16384)
+              .suffix("px"),
+          );
         });
         widgets::toggle_switch(ui, t, &mut app.imagem.manter_proporcao, "Manter proporção");
       }
       ui.add_space(4.0);
-      widgets::toggle_switch(ui, t, &mut app.imagem.remover_metadados, "Remover metadados (-strip)");
+      widgets::toggle_switch(
+        ui,
+        t,
+        &mut app.imagem.remover_metadados,
+        "Remover metadados (-strip)",
+      );
       ui.add_space(4.0);
-      widgets::toggle_switch(ui, t, &mut app.imagem.sem_perda, "Modo sem perda (quando suportado)");
+      widgets::toggle_switch(
+        ui,
+        t,
+        &mut app.imagem.sem_perda,
+        "Modo sem perda (quando suportado)",
+      );
 
       ui.add_space(14.0);
       let pode = !app.estado.ocupado && !app.caminhos_imagem.is_empty();
@@ -1264,7 +1630,11 @@ fn view_imagens(app: &mut App, ui: &mut Ui, t: &Tokens) {
           widgets::status_pill(
             ui,
             t,
-            if ok { "ImageMagick OK" } else { "ImageMagick FALTA" },
+            if ok {
+              "ImageMagick OK"
+            } else {
+              "ImageMagick FALTA"
+            },
             if ok { Tone::Good } else { Tone::Bad },
           );
         });
@@ -1306,7 +1676,15 @@ fn view_video(app: &mut App, ui: &mut Ui, t: &Tokens) {
     "Video Processor",
     "Conversão local de vídeo e áudio via FFmpeg com controle direto de codecs.",
     |ui| {
-      if widgets::action_button(ui, t, "Escolher arquivo…", ButtonStyle::Primary, 140.0, 30.0).clicked()
+      if widgets::action_button(
+        ui,
+        t,
+        "Escolher arquivo…",
+        ButtonStyle::Primary,
+        140.0,
+        30.0,
+      )
+      .clicked()
         && let Some(p) = rfd::FileDialog::new().pick_file()
       {
         app.arquivo_video = p;
@@ -1328,8 +1706,21 @@ fn view_video(app: &mut App, ui: &mut Ui, t: &Tokens) {
       if app.arquivo_video.as_os_str().is_empty() {
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 92.0), Sense::click());
         ui.painter().rect_filled(rect, CornerRadius::ZERO, t.sunken);
-        ui.painter().rect_stroke(rect, CornerRadius::ZERO, Stroke::new(1.0_f32, if resp.hovered() { t.accent } else { t.line_strong }), StrokeKind::Inside);
-        let ir = Rect::from_center_size(pos2(rect.left() + 36.0, rect.center().y), vec2(30.0, 30.0));
+        ui.painter().rect_stroke(
+          rect,
+          CornerRadius::ZERO,
+          Stroke::new(
+            1.0_f32,
+            if resp.hovered() {
+              t.accent
+            } else {
+              t.line_strong
+            },
+          ),
+          StrokeKind::Inside,
+        );
+        let ir =
+          Rect::from_center_size(pos2(rect.left() + 36.0, rect.center().y), vec2(30.0, 30.0));
         widgets::paint_icon(ui.painter(), ir, Icon::Video, t.faint);
         ui.painter().text(
           pos2(rect.left() + 66.0, rect.center().y - 9.0),
@@ -1345,7 +1736,9 @@ fn view_video(app: &mut App, ui: &mut Ui, t: &Tokens) {
           FontId::new(11.5, FontFamily::Proportional),
           t.muted,
         );
-        if resp.clicked() && let Some(p) = rfd::FileDialog::new().pick_file() {
+        if resp.clicked()
+          && let Some(p) = rfd::FileDialog::new().pick_file()
+        {
           app.arquivo_video = p;
         }
         if resp.hovered() {
@@ -1363,8 +1756,16 @@ fn view_video(app: &mut App, ui: &mut Ui, t: &Tokens) {
             widgets::status_pill(ui, t, &ext, Tone::Accent);
             ui.vertical(|ui| {
               ui.spacing_mut().item_spacing.y = 1.0;
-              let name = app.arquivo_video.file_name().and_then(|n| n.to_str()).unwrap_or("");
-              ui.label(egui::RichText::new(name).font(FontId::new(13.0, fam_semibold())).color(t.ink_strong));
+              let name = app
+                .arquivo_video
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("");
+              ui.label(
+                egui::RichText::new(name)
+                  .font(FontId::new(13.0, fam_semibold()))
+                  .color(t.ink_strong),
+              );
               ui.label(
                 egui::RichText::new(app.arquivo_video.display().to_string())
                   .font(FontId::new(11.0, FontFamily::Monospace))
@@ -1372,7 +1773,8 @@ fn view_video(app: &mut App, ui: &mut Ui, t: &Tokens) {
               );
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-              if widgets::icon_button(ui, t, Icon::Close, false, 24.0, "Remover arquivo").clicked() {
+              if widgets::icon_button(ui, t, Icon::Close, false, 24.0, "Remover arquivo").clicked()
+              {
                 app.arquivo_video.clear();
               }
             });
@@ -1391,7 +1793,14 @@ fn view_video(app: &mut App, ui: &mut Ui, t: &Tokens) {
         .filter_map(Container::from_index)
         .map(|c| (c, catalog::container(c).rotulo.to_string()))
         .collect();
-      widgets::combo_field(ui, t, "vid_cont", "Container", &mut app.video.container, &containers);
+      widgets::combo_field(
+        ui,
+        t,
+        "vid_cont",
+        "Container",
+        &mut app.video.container,
+        &containers,
+      );
 
       ui.add_space(8.0);
       let col_w = ((ui.available_width() - 12.0) * 0.5).max(80.0);
@@ -1403,7 +1812,14 @@ fn view_video(app: &mut App, ui: &mut Ui, t: &Tokens) {
               .filter_map(CodecVideo::from_index)
               .map(|c| (c, catalog::codec_video(c).rotulo.to_string()))
               .collect();
-            widgets::combo_field(ui, t, "vid_cv", "Codec de vídeo", &mut app.video.codec_video, &videos);
+            widgets::combo_field(
+              ui,
+              t,
+              "vid_cv",
+              "Codec de vídeo",
+              &mut app.video.codec_video,
+              &videos,
+            );
           });
         });
         ui.allocate_ui(vec2(col_w, 52.0), |ui| {
@@ -1411,19 +1827,32 @@ fn view_video(app: &mut App, ui: &mut Ui, t: &Tokens) {
             .filter_map(CodecAudio::from_index)
             .map(|c| (c, catalog::codec_audio(c).rotulo.to_string()))
             .collect();
-          widgets::combo_field(ui, t, "vid_ca", "Codec de áudio", &mut app.video.codec_audio, &audios);
+          widgets::combo_field(
+            ui,
+            t,
+            "vid_ca",
+            "Codec de áudio",
+            &mut app.video.codec_audio,
+            &audios,
+          );
         });
       });
 
       ui.add_space(10.0);
       widgets::toggle_switch(ui, t, &mut app.video.somente_audio, "Somente áudio (-vn)");
 
-      if !app.video.somente_audio && let Some((min, max, _)) = catalog::faixa_video(app.video.codec_video) {
+      if !app.video.somente_audio
+        && let Some((min, max, _)) = catalog::faixa_video(app.video.codec_video)
+      {
         ui.add_space(10.0);
         ui.horizontal(|ui| {
           widgets::hud_label(ui, t, "Qualidade de vídeo");
           ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(egui::RichText::new(format!("{}", app.video.qualidade_video)).font(FontId::new(12.0, FontFamily::Monospace)).color(t.accent_ink));
+            ui.label(
+              egui::RichText::new(format!("{}", app.video.qualidade_video))
+                .font(FontId::new(12.0, FontFamily::Monospace))
+                .color(t.accent_ink),
+            );
           });
         });
         ui.add(egui::Slider::new(&mut app.video.qualidade_video, min..=max).show_value(false));
@@ -1433,7 +1862,11 @@ fn view_video(app: &mut App, ui: &mut Ui, t: &Tokens) {
       ui.horizontal(|ui| {
         widgets::hud_label(ui, t, "Áudio (kbps ou nível)");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-          ui.label(egui::RichText::new(format!("{}", app.video.qualidade_audio)).font(FontId::new(12.0, FontFamily::Monospace)).color(t.accent_ink));
+          ui.label(
+            egui::RichText::new(format!("{}", app.video.qualidade_audio))
+              .font(FontId::new(12.0, FontFamily::Monospace))
+              .color(t.accent_ink),
+          );
         });
       });
       ui.add(egui::Slider::new(&mut app.video.qualidade_audio, 0..=320).show_value(false));
@@ -1445,7 +1878,13 @@ fn view_video(app: &mut App, ui: &mut Ui, t: &Tokens) {
       widgets::card_title(ui, t, "Resumo da conversão", None);
       ui.add_space(12.0);
       let ext = catalog::container(app.video.container).extensao;
-      widgets::kv_row(ui, t, "Container", catalog::container(app.video.container).rotulo, true);
+      widgets::kv_row(
+        ui,
+        t,
+        "Container",
+        catalog::container(app.video.container).rotulo,
+        true,
+      );
       ui.add_space(6.0);
       widgets::kv_row(ui, t, "Extensão", &format!(".{ext}"), false);
       ui.add_space(6.0);
@@ -1453,11 +1892,21 @@ fn view_video(app: &mut App, ui: &mut Ui, t: &Tokens) {
         ui,
         t,
         "Vídeo",
-        if app.video.somente_audio { "Removido (-vn)" } else { catalog::codec_video(app.video.codec_video).rotulo },
+        if app.video.somente_audio {
+          "Removido (-vn)"
+        } else {
+          catalog::codec_video(app.video.codec_video).rotulo
+        },
         false,
       );
       ui.add_space(6.0);
-      widgets::kv_row(ui, t, "Áudio", catalog::codec_audio(app.video.codec_audio).rotulo, false);
+      widgets::kv_row(
+        ui,
+        t,
+        "Áudio",
+        catalog::codec_audio(app.video.codec_audio).rotulo,
+        false,
+      );
 
       ui.add_space(16.0);
       let pode = !app.estado.ocupado && !app.arquivo_video.as_os_str().is_empty();
@@ -1523,7 +1972,10 @@ fn view_preferencias(app: &mut App, ui: &mut Ui, t: &Tokens) {
     ui,
     t,
     "Preferências",
-    &format!("Configuração persistida em {}", app.cfg.caminho_ini.display()),
+    &format!(
+      "Configuração persistida em {}",
+      app.cfg.caminho_ini.display()
+    ),
     |_| {},
   );
 
@@ -1732,6 +2184,7 @@ fn view_preferencias(app: &mut App, ui: &mut Ui, t: &Tokens) {
               let navegadores: Vec<(usize, String)> = synapse_core::config::NAVEGADORES_NOMES
                 .iter()
                 .enumerate()
+                .skip(1)
                 .map(|(i, s)| (i, s.to_string()))
                 .collect();
               widgets::combo_field(ui, t, "pref_nav", "Navegador", &mut app.cfg.navegador_cookies, &navegadores);
@@ -1753,6 +2206,18 @@ fn view_preferencias(app: &mut App, ui: &mut Ui, t: &Tokens) {
                 }
               });
             }
+
+            if let Err(erro) = app.cfg.validar_cookies() {
+              ui.add_space(8.0);
+              ui.label(egui::RichText::new(erro).color(t.warn));
+            }
+            ui.add_space(8.0);
+            ui.label(
+              egui::RichText::new(
+                "Para cookies.txt, use uma exportação Netscape ainda válida. O yt-dlp pode não ler o perfil enquanto o navegador estiver aberto; feche-o ou use o arquivo. O Synapse não fecha o navegador automaticamente.",
+              )
+              .color(t.muted),
+            );
           });
         }
       }
@@ -1762,17 +2227,22 @@ fn view_preferencias(app: &mut App, ui: &mut Ui, t: &Tokens) {
         if widgets::action_button(ui, t, "Salvar preferências", ButtonStyle::Primary, 152.0, 34.0).clicked() {
           app.cfg.ini.gravar("tema", app.tema.chave());
           app.cfg.ini.gravar("acento", app.acento.chave());
-          match app.cfg.salvar() {
+          match app
+            .cfg
+            .validar_cookies()
+            .and_then(|()| app.cfg.salvar().map_err(|e| format!("Erro ao salvar preferências: {e}")))
+          {
             Ok(()) => {
               app.download.pasta = app.cfg.pasta_destino_efetiva();
               app.pasta_download_text = app.download.pasta.to_string_lossy().into_owned();
               app.aviso.clear();
               app.sucesso = "Preferências salvas em synapse.ini.".into();
               app.estado.registrar("[OK] preferências salvas");
+              app.recarregar_previews_com_cookies();
             }
             Err(e) => {
               app.sucesso.clear();
-              app.aviso = format!("Erro ao salvar preferências: {e}");
+              app.aviso = e;
             }
           }
         }
@@ -1795,7 +2265,16 @@ fn view_sobre(app: &mut App, ui: &mut Ui, t: &Tokens) {
     "Informações da build e verificação das ferramentas externas.",
     |ui| {
       ui.add_enabled_ui(!verificando, |ui| {
-        if widgets::icon_button(ui, t, Icon::Refresh, false, 30.0, "Reverificar dependências").clicked() {
+        if widgets::icon_button(
+          ui,
+          t,
+          Icon::Refresh,
+          false,
+          30.0,
+          "Reverificar dependências",
+        )
+        .clicked()
+        {
           app.atualizar_dependencias_async();
         }
       });
@@ -1825,16 +2304,36 @@ fn view_sobre(app: &mut App, ui: &mut Ui, t: &Tokens) {
             .color(t.ink),
         );
         ui.label(
-          egui::RichText::new("Port Rust multiplataforma · Windows, Linux, macOS e FreeBSD · Autor: Duan Lee")
-            .font(FontId::new(12.0, FontFamily::Proportional))
-            .color(t.muted),
+          egui::RichText::new(
+            "Port Rust multiplataforma · Windows, Linux, macOS e FreeBSD · Autor: Duan Lee",
+          )
+          .font(FontId::new(12.0, FontFamily::Proportional))
+          .color(t.muted),
         );
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-          if widgets::action_button(ui, t, "Documentação online", ButtonStyle::Secondary, 148.0, 28.0).clicked() {
+          if widgets::action_button(
+            ui,
+            t,
+            "Documentação online",
+            ButtonStyle::Secondary,
+            148.0,
+            28.0,
+          )
+          .clicked()
+          {
             let _ = open::that(URL_DOCS);
           }
-          if widgets::action_button(ui, t, "Releases no GitHub", ButtonStyle::AccentOutline, 140.0, 28.0).clicked() {
+          if widgets::action_button(
+            ui,
+            t,
+            "Releases no GitHub",
+            ButtonStyle::AccentOutline,
+            140.0,
+            28.0,
+          )
+          .clicked()
+          {
             let _ = open::that(URL_RELEASES);
           }
         });
@@ -1857,7 +2356,9 @@ fn view_sobre(app: &mut App, ui: &mut Ui, t: &Tokens) {
         .inner_margin(egui::Margin::symmetric(14, 8))
         .show(ui, |ui| {
           ui.horizontal(|ui| {
-            ui.allocate_ui(vec2(140.0, 16.0), |ui| widgets::hud_label(ui, t, "Ferramenta"));
+            ui.allocate_ui(vec2(140.0, 16.0), |ui| {
+              widgets::hud_label(ui, t, "Ferramenta")
+            });
             ui.allocate_ui(vec2(84.0, 16.0), |ui| widgets::hud_label(ui, t, "Status"));
             ui.allocate_ui(vec2(260.0, 16.0), |ui| widgets::hud_label(ui, t, "Caminho"));
             widgets::hud_label(ui, t, "Versão");
@@ -1895,7 +2396,11 @@ fn view_sobre(app: &mut App, ui: &mut Ui, t: &Tokens) {
                 ui.label(
                   egui::RichText::new(path_str)
                     .font(FontId::new(11.5, FontFamily::Monospace))
-                    .color(if snap.caminho.is_some() { t.muted } else { t.faint }),
+                    .color(if snap.caminho.is_some() {
+                      t.muted
+                    } else {
+                      t.faint
+                    }),
                 );
               });
               let ver = snap.versao.as_deref().unwrap_or("—");

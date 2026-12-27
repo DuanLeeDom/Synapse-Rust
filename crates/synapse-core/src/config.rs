@@ -337,7 +337,28 @@ impl Configuracoes {
 
   pub fn usando_cookies(&self) -> bool {
     (self.modo_cookies == COOKIES_NAVEGADOR && self.token_navegador().is_some())
-      || (self.modo_cookies == COOKIES_ARQUIVO && !self.arquivo_cookies.is_empty())
+      || (self.modo_cookies == COOKIES_ARQUIVO && Path::new(&self.arquivo_cookies).is_file())
+  }
+
+  pub fn validar_cookies(&self) -> Result<(), String> {
+    match self.modo_cookies {
+      COOKIES_NENHUM => Ok(()),
+      COOKIES_NAVEGADOR if self.token_navegador().is_some() => Ok(()),
+      COOKIES_NAVEGADOR => Err("Selecione um navegador válido para usar os cookies.".into()),
+      COOKIES_ARQUIVO if self.arquivo_cookies.trim().is_empty() => {
+        Err("Selecione o arquivo cookies.txt.".into())
+      }
+      COOKIES_ARQUIVO if Path::new(&self.arquivo_cookies).is_file() => {
+        fs::File::open(&self.arquivo_cookies)
+          .map(|_| ())
+          .map_err(|e| format!("Não foi possível ler o arquivo de cookies: {e}"))
+      }
+      COOKIES_ARQUIVO => Err(format!(
+        "O arquivo de cookies não existe ou não é um arquivo: {}",
+        self.arquivo_cookies
+      )),
+      _ => Err("A origem de cookies selecionada é inválida.".into()),
+    }
   }
 
   pub fn comando_cookies(&self) -> Vec<String> {
@@ -346,7 +367,7 @@ impl Configuracoes {
         Some(token) => vec!["--cookies-from-browser".into(), token.into()],
         None => Vec::new(),
       },
-      COOKIES_ARQUIVO if !self.arquivo_cookies.is_empty() => {
+      COOKIES_ARQUIVO if Path::new(&self.arquivo_cookies).is_file() => {
         vec!["--cookies".into(), self.arquivo_cookies.clone()]
       }
       _ => Vec::new(),
@@ -393,7 +414,30 @@ mod tests {
       vec!["--cookies-from-browser", "firefox"]
     );
     c.modo_cookies = COOKIES_ARQUIVO;
-    c.arquivo_cookies = "/tmp/cookies.txt".into();
-    assert_eq!(c.comando_cookies(), vec!["--cookies", "/tmp/cookies.txt"]);
+    let arquivo =
+      std::env::temp_dir().join(format!("synapse-cookies-test-{}.txt", std::process::id()));
+    fs::write(&arquivo, "# Netscape HTTP Cookie File\n").unwrap();
+    c.arquivo_cookies = arquivo.to_string_lossy().into_owned();
+    assert_eq!(
+      c.comando_cookies(),
+      vec!["--cookies", c.arquivo_cookies.as_str()]
+    );
+    assert!(c.validar_cookies().is_ok());
+    fs::remove_file(arquivo).unwrap();
+    assert!(!c.usando_cookies());
+    assert!(c.comando_cookies().is_empty());
+    assert!(c.validar_cookies().is_err());
+  }
+
+  #[test]
+  fn valida_fonte_de_cookies_selecionada() {
+    let mut c = Configuracoes::padroes(PathBuf::from("synapse.ini"));
+    assert!(c.validar_cookies().is_ok());
+    c.modo_cookies = COOKIES_NAVEGADOR;
+    assert!(c.validar_cookies().is_err());
+    c.navegador_cookies = 1;
+    assert!(c.validar_cookies().is_ok());
+    c.modo_cookies = COOKIES_ARQUIVO;
+    assert!(c.validar_cookies().is_err());
   }
 }

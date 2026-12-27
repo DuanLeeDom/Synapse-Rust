@@ -111,27 +111,34 @@ impl Default for DownloadOpcoes {
 
 impl DownloadOpcoes {
   pub fn pode_escolher_codec_video(&self) -> bool {
-    self.metodo == MetodoDownload::YtDlpFfmpeg && self.modo_conteudo == ModoConteudo::Video
+    self.modo_conteudo == ModoConteudo::Video
   }
 
   pub fn pode_escolher_codec_audio(&self) -> bool {
-    self.metodo == MetodoDownload::YtDlpFfmpeg
+    true
   }
 
   pub fn pode_escolher_fps(&self) -> bool {
-    self.pode_escolher_codec_video() && self.codec_video.recodifica()
+    self.metodo == MetodoDownload::YtDlpFfmpeg
+      && self.pode_escolher_codec_video()
+      && self.codec_video.recodifica()
   }
 
   pub fn pode_escolher_resolucao_personalizada(&self) -> bool {
-    self.pode_escolher_codec_video() && self.codec_video.recodifica()
+    self.pode_escolher_codec_video()
+      && (self.metodo == MetodoDownload::YtDlp
+        || (self.metodo == MetodoDownload::YtDlpFfmpeg && self.codec_video.recodifica()))
   }
 
   pub fn pode_limitar_altura(&self) -> bool {
-    self.modo_conteudo == ModoConteudo::Video && self.codec_video == CodecVideo::Original
+    self.modo_conteudo == ModoConteudo::Video
+      && (self.metodo == MetodoDownload::YtDlp || self.codec_video == CodecVideo::Original)
   }
 
   pub fn pode_escolher_container(&self) -> bool {
-    self.metodo == MetodoDownload::YtDlpFfmpeg
+    !(self.metodo == MetodoDownload::YtDlp
+      && self.modo_conteudo == ModoConteudo::Audio
+      && self.codec_audio == CodecAudio::Original)
   }
 
   pub fn exige_ffmpeg(&self) -> bool {
@@ -139,24 +146,62 @@ impl DownloadOpcoes {
   }
 
   pub fn containers_disponiveis(&self) -> Vec<Container> {
-    if self.modo_conteudo == ModoConteudo::Audio {
-      catalog::containers_para_audio(self.codec_audio)
-    } else if self.codec_video.recodifica() || self.codec_audio.recodifica() {
-      (0..=10)
-        .filter_map(Container::from_index)
-        .filter(|c| !catalog::container(*c).somente_audio)
-        .collect()
-    } else {
-      vec![Container::Mkv]
+    if self.metodo == MetodoDownload::YtDlp && self.modo_conteudo == ModoConteudo::Audio {
+      let formatos_nativos: &[Container] = match self.codec_audio {
+        CodecAudio::Original => &[
+          Container::Mp4,
+          Container::Mkv,
+          Container::WebM,
+          Container::Mov,
+          Container::Avi,
+        ],
+        CodecAudio::Aac | CodecAudio::Alac => &[Container::M4a],
+        CodecAudio::Mp3 => &[Container::Mp3],
+        CodecAudio::Opus => &[Container::WebM],
+        CodecAudio::Vorbis => &[Container::WebM, Container::Ogg],
+        CodecAudio::Flac => &[Container::Flac],
+        CodecAudio::Wav => &[Container::Wav],
+      };
+      return formatos_nativos
+        .iter()
+        .copied()
+        .filter(|&container| catalog::aceita_audio(container, self.codec_audio))
+        .collect();
     }
+    (0..=10)
+      .filter_map(Container::from_index)
+      .filter(|&container| {
+        if self.modo_conteudo == ModoConteudo::Audio {
+          catalog::aceita_audio(container, self.codec_audio)
+        } else {
+          !catalog::container(container).somente_audio
+            && catalog::aceita_video(container, self.codec_video)
+            && catalog::aceita_audio(container, self.codec_audio)
+        }
+      })
+      .collect()
   }
 
   pub fn codecs_video_disponiveis(&self) -> Vec<CodecVideo> {
-    (0..=7).filter_map(CodecVideo::from_index).collect()
+    (0..=7)
+      .filter_map(CodecVideo::from_index)
+      .filter(|&codec| {
+        self.modo_conteudo == ModoConteudo::Video
+          && catalog::aceita_video(self.container, codec)
+          && catalog::aceita_audio(self.container, self.codec_audio)
+      })
+      .collect()
   }
 
   pub fn codecs_audio_disponiveis(&self) -> Vec<CodecAudio> {
-    (0..=7).filter_map(CodecAudio::from_index).collect()
+    (0..=7)
+      .filter_map(CodecAudio::from_index)
+      .filter(|&codec| {
+        catalog::aceita_audio(self.container, codec)
+          && (self.modo_conteudo == ModoConteudo::Audio
+            || catalog::aceita_video(self.container, self.codec_video))
+      })
+      .collect()
   }
 
   pub fn fps_disponiveis(&self) -> &'static [i32] {
@@ -165,12 +210,8 @@ impl DownloadOpcoes {
 
   /// Harmoniza combinações inválidas, fiel a `Harmonizar`.
   pub fn harmonizar(&mut self) {
-    if self.metodo == MetodoDownload::YtDlp {
-      self.codec_video = CodecVideo::Original;
-      self.codec_audio = CodecAudio::Original;
-      self.resolucao = EscolhaResolucao::Original;
+    if self.metodo == MetodoDownload::YtDlp && self.fps != EscolhaFps::Original {
       self.fps = EscolhaFps::Original;
-      self.container = Container::Mkv;
     }
     if self.modo_conteudo == ModoConteudo::Audio {
       self.codec_video = CodecVideo::Original;
@@ -190,6 +231,12 @@ impl DownloadOpcoes {
         .first()
         .copied()
         .unwrap_or(CodecAudio::Original);
+    }
+    let containers = self.containers_disponiveis();
+    if !containers.contains(&self.container)
+      && let Some(&container) = containers.first()
+    {
+      self.container = container;
     }
     if !matches!(self.resolucao, EscolhaResolucao::Original)
       && !self.pode_escolher_resolucao_personalizada()
@@ -306,6 +353,43 @@ impl DownloadOpcoes {
   }
 
   pub fn seletor_formato(&self) -> String {
+    if self.metodo == MetodoDownload::YtDlp {
+      let mut video = String::from("bestvideo");
+      let mut audio = String::from("bestaudio");
+      let mut fallback = String::from("best");
+      match self.resolucao {
+        EscolhaResolucao::Predefinida => {
+          let altura = catalog::resolucao(self.indice_res).altura;
+          let filtro = format!("[height<={altura}]");
+          video.push_str(&filtro);
+          fallback.push_str(&filtro);
+        }
+        EscolhaResolucao::Personalizada => {
+          let filtro = format!("[width<={}][height<={}]", self.largura, self.altura);
+          video.push_str(&filtro);
+          fallback.push_str(&filtro);
+        }
+        EscolhaResolucao::Original => {}
+      }
+      if let Some(codec) = filtro_codec_video_ytdlp(self.codec_video) {
+        video.push_str(&format!("[vcodec~='^{codec}']"));
+        fallback.push_str(&format!("[vcodec~='^{codec}']"));
+      }
+      if let Some(codec) = filtro_codec_audio_ytdlp(self.codec_audio) {
+        audio.push_str(&format!("[acodec~='^{codec}']"));
+        fallback.push_str(&format!("[acodec~='^{codec}']"));
+      }
+      if self.modo_conteudo == ModoConteudo::Audio {
+        if self.codec_audio == CodecAudio::Original {
+          return "bestaudio".into();
+        }
+        let extensao = catalog::container(self.container).extensao;
+        let codec = filtro_codec_audio_ytdlp(self.codec_audio).unwrap_or("");
+        let seletor = format!("bestaudio[ext={extensao}][acodec~='^{codec}']");
+        return seletor;
+      }
+      return format!("{video}+{audio}/{fallback}");
+    }
     if self.modo_conteudo == ModoConteudo::Audio {
       return "ba/b".into();
     }
@@ -509,6 +593,32 @@ impl DownloadOpcoes {
   }
 }
 
+fn filtro_codec_video_ytdlp(codec: CodecVideo) -> Option<&'static str> {
+  match codec {
+    CodecVideo::Original => None,
+    CodecVideo::H264 => Some("avc1"),
+    CodecVideo::H265 => Some("(hev1|hvc1)"),
+    CodecVideo::Vp9 => Some("vp9"),
+    CodecVideo::Av1 => Some("(av01|av1)"),
+    CodecVideo::Mjpeg => Some("(mjpeg|jpeg)"),
+    CodecVideo::ProRes => Some("(prores|apch|apcn|ap4h|ap4x)"),
+    CodecVideo::Ffv1 => Some("ffv1"),
+  }
+}
+
+fn filtro_codec_audio_ytdlp(codec: CodecAudio) -> Option<&'static str> {
+  match codec {
+    CodecAudio::Original => None,
+    CodecAudio::Aac => Some("(mp4a|aac)"),
+    CodecAudio::Mp3 => Some("mp3"),
+    CodecAudio::Opus => Some("opus"),
+    CodecAudio::Vorbis => Some("vorbis"),
+    CodecAudio::Flac => Some("flac"),
+    CodecAudio::Wav => Some("pcm_"),
+    CodecAudio::Alac => Some("alac"),
+  }
+}
+
 /// Remove acentos e caracteres proibidos em nomes de arquivo, fiel a `SemAcento`.
 pub fn sem_acento(s: &str) -> String {
   const DE: [char; 14] = [
@@ -580,6 +690,54 @@ mod tests {
     assert!(args.contains(&"--cookies-from-browser".to_string()));
     assert!(args.contains(&"bestvideo+bestaudio/best".to_string()));
     assert_eq!(args.last().unwrap(), "https://youtube.com/watch?v=abc");
+  }
+
+  #[test]
+  fn ytdlp_only_filters_source_video_and_audio_formats() {
+    let mut o = DownloadOpcoes {
+      metodo: MetodoDownload::YtDlp,
+      container: Container::Mp4,
+      codec_video: CodecVideo::H264,
+      codec_audio: CodecAudio::Aac,
+      resolucao: EscolhaResolucao::Predefinida,
+      indice_res: 4,
+      ..Default::default()
+    };
+    o.harmonizar();
+    assert_eq!(
+      o.seletor_formato(),
+      "bestvideo[height<=720][vcodec~='^avc1']+bestaudio[acodec~='^(mp4a|aac)']/best[height<=720][vcodec~='^avc1'][acodec~='^(mp4a|aac)']"
+    );
+  }
+
+  #[test]
+  fn yt_dlp_audio_selects_a_native_codec_container_pair() {
+    let mut o = DownloadOpcoes {
+      metodo: MetodoDownload::YtDlp,
+      modo_conteudo: ModoConteudo::Audio,
+      container: Container::Mkv,
+      codec_audio: CodecAudio::Aac,
+      ..Default::default()
+    };
+    o.harmonizar();
+    assert_eq!(o.container, Container::M4a);
+    assert_eq!(
+      o.seletor_formato(),
+      "bestaudio[ext=m4a][acodec~='^(mp4a|aac)']"
+    );
+  }
+
+  #[test]
+  fn audio_codec_choices_follow_the_selected_video_container() {
+    let o = DownloadOpcoes {
+      container: Container::Mov,
+      codec_video: CodecVideo::H264,
+      codec_audio: CodecAudio::Aac,
+      ..Default::default()
+    };
+    let disponiveis = o.codecs_audio_disponiveis();
+    assert!(disponiveis.contains(&CodecAudio::Aac));
+    assert!(!disponiveis.contains(&CodecAudio::Opus));
   }
 
   #[test]

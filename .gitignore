@@ -1,4 +1,6 @@
 /target
 *.ini
 *.log
+cookies*.txt
+*-cookies*.txt
 .DS_Store

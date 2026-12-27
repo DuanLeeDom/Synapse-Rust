@@ -1,3 +1,4 @@
+mod queue;
 mod theme;
 mod views;
 mod widgets;
@@ -9,7 +10,7 @@ use std::thread;
 
 use eframe::egui;
 use synapse_core::catalog;
-use synapse_core::config::Configuracoes;
+use synapse_core::config::{COOKIES_ARQUIVO, COOKIES_NAVEGADOR, Configuracoes};
 use synapse_core::deps::{Dependencia, GerenciadorDependencias};
 use synapse_core::download_model::DownloadOpcoes;
 use synapse_core::image_formats::{self, OpcoesConversao};
@@ -160,6 +161,7 @@ pub struct App {
   pub perfil_editor: usize,
   pub formato_perfil: usize,
   pub estado: Estado,
+  pub fila: queue::Fila,
   pub aviso: String,
   pub sucesso: String,
 }
@@ -193,8 +195,11 @@ impl App {
         [img.width as usize, img.height as usize],
         &img.rgba,
       );
-      cc.egui_ctx
-        .load_texture("synapse-brand-icon", color_img, egui::TextureOptions::LINEAR)
+      cc.egui_ctx.load_texture(
+        "synapse-brand-icon",
+        color_img,
+        egui::TextureOptions::LINEAR,
+      )
     });
 
     let download = DownloadOpcoes {
@@ -235,6 +240,7 @@ impl App {
       perfil_editor: 0,
       formato_perfil: 0,
       estado: Estado::novo(),
+      fila: queue::Fila::default(),
       aviso: String::new(),
       sucesso: String::new(),
     };
@@ -359,92 +365,118 @@ impl App {
     }
   }
 
-  pub fn iniciar_download(&mut self) {
+  pub fn iniciar_download(&mut self, mut o: DownloadOpcoes) -> bool {
     if self.estado.ocupado {
-      return;
+      return false;
     }
-    let mut o = self.download.clone();
+    if let Err(e) = self.cfg.validar_cookies() {
+      self.aviso = e;
+      self.sucesso.clear();
+      return false;
+    }
     if let Err(e) = o.validar(self.dep_localizada(Dependencia::Ffmpeg)) {
       self.aviso = e;
       self.sucesso.clear();
-      return;
+      return false;
     }
     o.harmonizar();
     let Some(ytdlp) = self.dep_caminho(Dependencia::YtDlp) else {
       self.aviso = "yt-dlp não localizado. Verifique a aba Sobre / Diagnóstico.".into();
       self.sucesso.clear();
-      return;
+      return false;
     };
     let cookies = self.cfg.comando_cookies();
+    let modo_cookies = self.cfg.modo_cookies;
     let nome_base = o.nome_base();
     let intermedio = o.exige_ffmpeg();
-    let args = o.montar_ytdlp(&cookies, None, intermedio);
+    let ffmpeg = self.dep_caminho(Dependencia::Ffmpeg);
+    let ffmpeg_dir = ffmpeg.as_deref().and_then(|caminho| caminho.parent());
+    let args = o.montar_ytdlp(&cookies, ffmpeg_dir, intermedio);
     let _ = std::fs::create_dir_all(&o.pasta);
     let _ = std::fs::create_dir_all(o.pasta_temporaria());
-    let ffmpeg = self.dep_caminho(Dependencia::Ffmpeg);
 
     self.aviso.clear();
     self.sucesso.clear();
     self.console_aberto = true;
-    self.estado.iniciar("Baixando mídia…", move |cancel, log, tx| {
-      let ok1 = Self::executar_comando(
-        ytdlp,
-        args,
-        Arc::clone(&cancel),
-        Arc::clone(&log),
-        tx.clone(),
-      );
-      if !ok1 {
-        let _ = tx.send(Evento::Concluido(false, "Download falhou".into()));
-        return;
-      }
-      if intermedio {
-        let Some(ffmpeg) = ffmpeg else {
-          let _ = tx.send(Evento::Concluido(false, "FFmpeg não localizado".into()));
-          return;
-        };
-        let dir = o.pasta_temporaria();
-        let encontrado = std::fs::read_dir(&dir).ok().and_then(|it| {
-          it.flatten()
-            .map(|e| e.path())
-            .filter(|p| {
-              p.extension()
-                .and_then(|x| x.to_str())
-                .is_some_and(|x| matches!(x, "mkv" | "webm" | "opus" | "ogg" | "m4a"))
-            })
-            .max_by_key(|p| {
-              std::fs::metadata(p)
-                .and_then(|m| m.modified())
-                .unwrap_or(std::time::UNIX_EPOCH)
-            })
-        });
-        let Some(entrada) = encontrado else {
-          let _ = tx.send(Evento::Concluido(
-            false,
-            "Arquivo intermediário não encontrado".into(),
-          ));
-          return;
-        };
-        let saida = o.caminho_final(
-          entrada
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or(&nome_base),
+    self
+      .estado
+      .iniciar("Baixando mídia…", move |cancel, log, tx| {
+        let ok1 = Self::executar_comando(
+          ytdlp,
+          args,
+          Arc::clone(&cancel),
+          Arc::clone(&log),
+          tx.clone(),
         );
-        let fargs = o.montar_ffmpeg(&entrada, &saida);
-        let ok2 = Self::executar_comando(ffmpeg, fargs, cancel, log, tx.clone());
-        let _ = tx.send(Evento::Concluido(
-          ok2,
-          if ok2 {
-            format!("Arquivo pronto: {}", saida.display())
+        if !ok1 {
+          let detalhe = log.lock().expect("log").join("\n").to_lowercase();
+          let mensagem = if modo_cookies == COOKIES_NAVEGADOR
+            && (detalhe.contains("could not copy")
+              || detalhe.contains("cookie database")
+              || detalhe.contains("database is locked"))
+          {
+            "yt-dlp não conseguiu ler o perfil de cookies. Feche o navegador e tente novamente; o Synapse não o fecha automaticamente.".into()
+          } else if modo_cookies == COOKIES_NAVEGADOR
+            && (detalhe.contains("sign in") || detalhe.contains("not a bot"))
+          {
+            "O site rejeitou a sessão. Faça login e resolva eventuais verificações no navegador antes de tentar novamente.".into()
+          } else if modo_cookies == COOKIES_ARQUIVO && detalhe.contains("cookie") {
+            "yt-dlp rejeitou os cookies. Exporte novamente o cookies.txt no formato Netscape e confirme que a sessão ainda está válida.".into()
           } else {
-            "Conversão FFmpeg falhou".into()
-          },
-        ));
-      } else {
-        let _ = tx.send(Evento::Concluido(true, "Download concluído".into()));
-      }
-    });
+            "Download falhou. Consulte o console para ver os detalhes.".into()
+          };
+          let _ = tx.send(Evento::Concluido(false, mensagem));
+          return;
+        }
+        if intermedio {
+          let Some(ffmpeg) = ffmpeg else {
+            let _ = tx.send(Evento::Concluido(false, "FFmpeg não localizado".into()));
+            return;
+          };
+          let dir = o.pasta_temporaria();
+          let encontrado = std::fs::read_dir(&dir).ok().and_then(|it| {
+            it.flatten()
+              .map(|e| e.path())
+              .filter(|p| {
+                p.extension()
+                  .and_then(|x| x.to_str())
+                  .is_some_and(|x| matches!(x, "mkv" | "webm" | "opus" | "ogg" | "m4a"))
+              })
+              .max_by_key(|p| {
+                std::fs::metadata(p)
+                  .and_then(|m| m.modified())
+                  .unwrap_or(std::time::UNIX_EPOCH)
+              })
+          });
+          let Some(entrada) = encontrado else {
+            let _ = tx.send(Evento::Concluido(
+              false,
+              "Arquivo intermediário não encontrado".into(),
+            ));
+            return;
+          };
+          let saida = o.caminho_final(
+            entrada
+              .file_stem()
+              .and_then(|s| s.to_str())
+              .unwrap_or(&nome_base),
+          );
+          let fargs = o.montar_ffmpeg(&entrada, &saida);
+          let ok2 = Self::executar_comando(ffmpeg, fargs, cancel, log, tx.clone());
+          let _ = std::fs::remove_file(&entrada);
+          let _ = tx.send(Evento::Concluido(
+            ok2,
+            if ok2 {
+              format!("Arquivo pronto: {}", saida.display())
+            } else {
+              "Conversão FFmpeg falhou".into()
+            },
+          ));
+        } else {
+          let _ = tx.send(Evento::Concluido(true, "Download concluído".into()));
+        }
+      });
+    true
   }
 
   pub fn iniciar_imagens(&mut self) {
@@ -518,17 +550,19 @@ impl App {
     self.aviso.clear();
     self.sucesso.clear();
     self.console_aberto = true;
-    self.estado.iniciar("Convertendo vídeo…", move |cancel, log, tx| {
-      let ok = Self::executar_comando(ffmpeg, args, cancel, log, tx.clone());
-      let _ = tx.send(Evento::Concluido(
-        ok,
-        if ok {
-          format!("Arquivo pronto: {}", saida.display())
-        } else {
-          "Conversão de vídeo falhou".into()
-        },
-      ));
-    });
+    self
+      .estado
+      .iniciar("Convertendo vídeo…", move |cancel, log, tx| {
+        let ok = Self::executar_comando(ffmpeg, args, cancel, log, tx.clone());
+        let _ = tx.send(Evento::Concluido(
+          ok,
+          if ok {
+            format!("Arquivo pronto: {}", saida.display())
+          } else {
+            "Conversão de vídeo falhou".into()
+          },
+        ));
+      });
   }
 
   fn processar_arquivos_arrastados(&mut self, ctx: &egui::Context) {
@@ -566,7 +600,9 @@ impl eframe::App for App {
       self.deps_snapshot = lista;
       self.verificando_deps = false;
     }
-    if self.estado.ocupado || self.verificando_deps {
+    self.atualizar_previews(ctx);
+    self.avancar_fila();
+    if self.estado.ocupado || self.verificando_deps || self.tem_previews_pendentes() {
       // Atualiza em cadência suave (~12Hz) enquanto trabalha; zero uso em repouso.
       ctx.request_repaint_after(std::time::Duration::from_millis(80));
     }
@@ -584,10 +620,9 @@ impl eframe::App for App {
 
 fn main() -> eframe::Result<()> {
   env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
-  let icone = eframe::icon_data::from_png_bytes(include_bytes!(
-    "../../../assets/app-icon/synapse.png"
-  ))
-  .expect("ícone oficial embutido inválido");
+  let icone =
+    eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/app-icon/synapse.png"))
+      .expect("ícone oficial embutido inválido");
   let opcoes = eframe::NativeOptions {
     viewport: egui::ViewportBuilder::default()
       .with_inner_size([1160.0, 780.0])

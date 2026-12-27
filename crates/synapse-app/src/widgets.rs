@@ -1,4 +1,7 @@
-use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
+use eframe::egui::{
+  self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui,
+  Vec2, pos2, vec2,
+};
 
 use crate::theme::{self, Tokens, fam_bold, fam_medium, fam_semibold};
 
@@ -96,22 +99,34 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
       for i in 0..8 {
         let a = (i as f32) * std::f32::consts::FRAC_PI_4;
         let d = vec2(a.cos(), a.sin());
-        painter.line_segment([c + d * (s * 0.70), c + d * (s * 0.98)], Stroke::new(1.8_f32, color));
+        painter.line_segment(
+          [c + d * (s * 0.70), c + d * (s * 0.98)],
+          Stroke::new(1.8_f32, color),
+        );
       }
     }
     Icon::Terminal => {
       let r = Rect::from_center_size(c, vec2(s * 1.9, s * 1.55));
       painter.rect_stroke(r, CornerRadius::ZERO, st, StrokeKind::Inside);
       painter.line_segment(
-        [pos2(r.left() + s * 0.38, c.y - s * 0.28), pos2(r.left() + s * 0.74, c.y)],
+        [
+          pos2(r.left() + s * 0.38, c.y - s * 0.28),
+          pos2(r.left() + s * 0.74, c.y),
+        ],
         st,
       );
       painter.line_segment(
-        [pos2(r.left() + s * 0.74, c.y), pos2(r.left() + s * 0.38, c.y + s * 0.28)],
+        [
+          pos2(r.left() + s * 0.74, c.y),
+          pos2(r.left() + s * 0.38, c.y + s * 0.28),
+        ],
         st,
       );
       painter.line_segment(
-        [pos2(r.left() + s * 0.98, c.y + s * 0.28), pos2(r.left() + s * 1.46, c.y + s * 0.28)],
+        [
+          pos2(r.left() + s * 0.98, c.y + s * 0.28),
+          pos2(r.left() + s * 1.46, c.y + s * 0.28),
+        ],
         st,
       );
     }
@@ -156,12 +171,36 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
     Icon::Trash => {
       let w = s * 1.3;
       let top_y = c.y - s * 0.52;
-      painter.line_segment([pos2(c.x - w * 0.65, top_y), pos2(c.x + w * 0.65, top_y)], st);
-      painter.line_segment([pos2(c.x - w * 0.25, top_y - s * 0.22), pos2(c.x + w * 0.25, top_y - s * 0.22)], st);
-      let body = Rect::from_min_max(pos2(c.x - w * 0.5, top_y + s * 0.10), pos2(c.x + w * 0.5, c.y + s * 0.78));
+      painter.line_segment(
+        [pos2(c.x - w * 0.65, top_y), pos2(c.x + w * 0.65, top_y)],
+        st,
+      );
+      painter.line_segment(
+        [
+          pos2(c.x - w * 0.25, top_y - s * 0.22),
+          pos2(c.x + w * 0.25, top_y - s * 0.22),
+        ],
+        st,
+      );
+      let body = Rect::from_min_max(
+        pos2(c.x - w * 0.5, top_y + s * 0.10),
+        pos2(c.x + w * 0.5, c.y + s * 0.78),
+      );
       painter.rect_stroke(body, CornerRadius::ZERO, st, StrokeKind::Inside);
-      painter.line_segment([pos2(c.x - w * 0.18, body.top() + s * 0.25), pos2(c.x - w * 0.18, body.bottom() - s * 0.22)], st);
-      painter.line_segment([pos2(c.x + w * 0.18, body.top() + s * 0.25), pos2(c.x + w * 0.18, body.bottom() - s * 0.22)], st);
+      painter.line_segment(
+        [
+          pos2(c.x - w * 0.18, body.top() + s * 0.25),
+          pos2(c.x - w * 0.18, body.bottom() - s * 0.22),
+        ],
+        st,
+      );
+      painter.line_segment(
+        [
+          pos2(c.x + w * 0.18, body.top() + s * 0.25),
+          pos2(c.x + w * 0.18, body.bottom() - s * 0.22),
+        ],
+        st,
+      );
     }
     Icon::Close => {
       let d = s * 0.68;
@@ -173,15 +212,30 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
       let gap = s * 0.26;
       for dx in [-1.0_f32, 1.0] {
         for dy in [-1.0_f32, 1.0] {
-          let r = Rect::from_center_size(c + vec2(dx * (cell * 0.5 + gap * 0.5), dy * (cell * 0.5 + gap * 0.5)), vec2(cell, cell));
+          let r = Rect::from_center_size(
+            c + vec2(dx * (cell * 0.5 + gap * 0.5), dy * (cell * 0.5 + gap * 0.5)),
+            vec2(cell, cell),
+          );
           painter.rect_stroke(r, CornerRadius::ZERO, st, StrokeKind::Inside);
         }
       }
     }
     Icon::List => {
       for dy in [-s * 0.58, 0.0, s * 0.58] {
-        painter.line_segment([pos2(c.x - s * 0.88, c.y + dy), pos2(c.x - s * 0.58, c.y + dy)], st);
-        painter.line_segment([pos2(c.x - s * 0.30, c.y + dy), pos2(c.x + s * 0.88, c.y + dy)], st);
+        painter.line_segment(
+          [
+            pos2(c.x - s * 0.88, c.y + dy),
+            pos2(c.x - s * 0.58, c.y + dy),
+          ],
+          st,
+        );
+        painter.line_segment(
+          [
+            pos2(c.x - s * 0.30, c.y + dy),
+            pos2(c.x + s * 0.88, c.y + dy),
+          ],
+          st,
+        );
       }
     }
     Icon::Image => {
@@ -229,7 +283,9 @@ pub fn segmented_tabs<T: Copy + PartialEq>(
   let widths: Vec<f32> = items
     .iter()
     .map(|(_, label, dot)| {
-      let galley = ui.painter().layout_no_wrap((*label).to_string(), font.clone(), t.ink);
+      let galley = ui
+        .painter()
+        .layout_no_wrap((*label).to_string(), font.clone(), t.ink);
       galley.size().x + pad_x * 2.0 + if dot.is_some() { 11.0 } else { 0.0 }
     })
     .collect();
@@ -259,7 +315,10 @@ pub fn segmented_tabs<T: Copy + PartialEq>(
     }
     if idx > 0 {
       ui.painter().line_segment(
-        [pos2(cell.left(), cell.top()), pos2(cell.left(), cell.bottom())],
+        [
+          pos2(cell.left(), cell.top()),
+          pos2(cell.left(), cell.bottom()),
+        ],
         Stroke::new(1.0_f32, t.border_nav),
       );
     }
@@ -270,20 +329,35 @@ pub fn segmented_tabs<T: Copy + PartialEq>(
     } else {
       t.muted
     };
-    let text_x = if dot.is_some() { cell.center().x - 5.0 } else { cell.center().x };
-    let galley = ui.painter().layout_no_wrap((*label).to_string(), font.clone(), fg);
+    let text_x = if dot.is_some() {
+      cell.center().x - 5.0
+    } else {
+      cell.center().x
+    };
+    let galley = ui
+      .painter()
+      .layout_no_wrap((*label).to_string(), font.clone(), fg);
     let tx = text_x - galley.size().x * 0.5;
     let ty = cell.center().y - galley.size().y * 0.5;
     ui.painter().galley(pos2(tx, ty), galley.clone(), fg);
     if let Some(dot_color) = dot {
-      ui.painter().circle_filled(pos2(tx + galley.size().x + 8.0, cell.center().y), 3.0, *dot_color);
+      ui.painter().circle_filled(
+        pos2(tx + galley.size().x + 8.0, cell.center().y),
+        3.0,
+        *dot_color,
+      );
     }
     if resp.hovered() {
       ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     x += w;
   }
-  ui.painter().rect_stroke(group_rect, CornerRadius::ZERO, Stroke::new(1.0_f32, t.border_nav), StrokeKind::Outside);
+  ui.painter().rect_stroke(
+    group_rect,
+    CornerRadius::ZERO,
+    Stroke::new(1.0_f32, t.border_nav),
+    StrokeKind::Outside,
+  );
 }
 
 /// Controle segmentado compacto com largura igual para escolhas binárias/ternárias.
@@ -297,10 +371,14 @@ pub fn segmented_choice<T: Copy + PartialEq>(
   let height = 32.0;
   let avail = ui.available_width().max(120.0);
   let cell_w = (avail / items.len() as f32).floor();
-  let (group_rect, _) = ui.allocate_exact_size(vec2(cell_w * items.len() as f32, height), Sense::hover());
+  let (group_rect, _) =
+    ui.allocate_exact_size(vec2(cell_w * items.len() as f32, height), Sense::hover());
 
   for (idx, (val, label)) in items.iter().enumerate() {
-    let cell = Rect::from_min_size(pos2(group_rect.left() + cell_w * idx as f32, group_rect.top()), vec2(cell_w, height));
+    let cell = Rect::from_min_size(
+      pos2(group_rect.left() + cell_w * idx as f32, group_rect.top()),
+      vec2(cell_w, height),
+    );
     let id = ui.id().with((id_salt, idx));
     let resp = ui.interact(cell, id, Sense::click());
     if resp.clicked() {
@@ -320,7 +398,10 @@ pub fn segmented_choice<T: Copy + PartialEq>(
     }
     if idx > 0 {
       ui.painter().line_segment(
-        [pos2(cell.left(), cell.top()), pos2(cell.left(), cell.bottom())],
+        [
+          pos2(cell.left(), cell.top()),
+          pos2(cell.left(), cell.bottom()),
+        ],
         Stroke::new(1.0_f32, t.line),
       );
     }
@@ -336,7 +417,12 @@ pub fn segmented_choice<T: Copy + PartialEq>(
       ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
   }
-  ui.painter().rect_stroke(group_rect, CornerRadius::ZERO, Stroke::new(1.0_f32, t.line_strong), StrokeKind::Outside);
+  ui.painter().rect_stroke(
+    group_rect,
+    CornerRadius::ZERO,
+    Stroke::new(1.0_f32, t.line_strong),
+    StrokeKind::Outside,
+  );
 }
 
 /// Botão retangular nítido estilo ArtCraft (`Open`, `Update`, `Install`).
@@ -349,7 +435,11 @@ pub fn action_button(
   height: f32,
 ) -> Response {
   let font = FontId::new(13.0, fam_semibold());
-  let text_w = ui.painter().layout_no_wrap(label.to_string(), font.clone(), t.ink).size().x;
+  let text_w = ui
+    .painter()
+    .layout_no_wrap(label.to_string(), font.clone(), t.ink)
+    .size()
+    .x;
   let w = (text_w + 26.0).max(min_width);
   let (rect, resp) = ui.allocate_exact_size(vec2(w, height), Sense::click());
   let enabled = ui.is_enabled();
@@ -363,7 +453,11 @@ pub fn action_button(
       } else if pressed {
         (theme::tint(t.accent, 0.85), t.accent, t.accent_fg)
       } else if hovered {
-        (t.accent_ink.lerp_to_gamma(t.accent, 0.55), t.accent, t.accent_fg)
+        (
+          t.accent_ink.lerp_to_gamma(t.accent, 0.55),
+          t.accent,
+          t.accent_fg,
+        )
       } else {
         (t.accent, t.accent, t.accent_fg)
       }
@@ -412,9 +506,15 @@ pub fn action_button(
 
   ui.painter().rect_filled(rect, CornerRadius::ZERO, fill);
   if border != Color32::TRANSPARENT {
-    ui.painter().rect_stroke(rect, CornerRadius::ZERO, Stroke::new(1.0_f32, border), StrokeKind::Inside);
+    ui.painter().rect_stroke(
+      rect,
+      CornerRadius::ZERO,
+      Stroke::new(1.0_f32, border),
+      StrokeKind::Inside,
+    );
   }
-  ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, font, fg);
+  ui.painter()
+    .text(rect.center(), Align2::CENTER_CENTER, label, font, fg);
   if hovered {
     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
   }
@@ -454,7 +554,12 @@ pub fn icon_button(
     t.muted
   };
   ui.painter().rect_filled(rect, CornerRadius::ZERO, fill);
-  ui.painter().rect_stroke(rect, CornerRadius::ZERO, Stroke::new(1.0_f32, border), StrokeKind::Inside);
+  ui.painter().rect_stroke(
+    rect,
+    CornerRadius::ZERO,
+    Stroke::new(1.0_f32, border),
+    StrokeKind::Inside,
+  );
   if active {
     paint_underline(ui.painter(), rect, t.accent);
   }
@@ -466,7 +571,13 @@ pub fn icon_button(
 }
 
 /// Botão retangular largo ocupando toda a largura disponível (para CTAs principais).
-pub fn full_button(ui: &mut Ui, t: &Tokens, label: &str, style: ButtonStyle, height: f32) -> Response {
+pub fn full_button(
+  ui: &mut Ui,
+  t: &Tokens,
+  label: &str,
+  style: ButtonStyle,
+  height: f32,
+) -> Response {
   let w = ui.available_width().max(120.0);
   action_button(ui, t, label, style, w, height)
 }
@@ -486,7 +597,12 @@ pub fn card<R>(ui: &mut Ui, t: &Tokens, add_contents: impl FnOnce(&mut Ui) -> R)
 }
 
 /// Card compacto com padding menor.
-pub fn card_compact<R>(ui: &mut Ui, t: &Tokens, fill: Color32, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
+pub fn card_compact<R>(
+  ui: &mut Ui,
+  t: &Tokens,
+  fill: Color32,
+  add_contents: impl FnOnce(&mut Ui) -> R,
+) -> R {
   egui::Frame::new()
     .fill(fill)
     .stroke(t.hairline())
@@ -530,7 +646,10 @@ pub fn card_title(ui: &mut Ui, t: &Tokens, title: &str, subtitle: Option<&str>) 
 pub fn status_pill(ui: &mut Ui, t: &Tokens, text: &str, tone: Tone) {
   let color = tone.color(t);
   let fill = theme::tint(color, if t.dark { 0.14 } else { 0.10 });
-  let stroke = Stroke::new(1.0_f32, theme::tint(color, if t.dark { 0.42 } else { 0.35 }));
+  let stroke = Stroke::new(
+    1.0_f32,
+    theme::tint(color, if t.dark { 0.42 } else { 0.35 }),
+  );
   egui::Frame::new()
     .fill(fill)
     .stroke(stroke)
@@ -563,7 +682,10 @@ pub fn banner(ui: &mut Ui, t: &Tokens, text: &str, tone: Tone) {
       );
     })
     .response;
-  let bar = Rect::from_min_max(resp.rect.left_top(), pos2(resp.rect.left() + 3.0, resp.rect.bottom()));
+  let bar = Rect::from_min_max(
+    resp.rect.left_top(),
+    pos2(resp.rect.left() + 3.0, resp.rect.bottom()),
+  );
   ui.painter().rect_filled(bar, CornerRadius::ZERO, color);
 }
 
@@ -578,9 +700,15 @@ pub fn toggle_switch(ui: &mut Ui, t: &Tokens, value: &mut bool, label: &str) -> 
       changed = true;
     }
     let track_fill = if *value { t.accent } else { t.toggle_off };
-    ui.painter().rect_filled(rect, CornerRadius::ZERO, track_fill);
+    ui.painter()
+      .rect_filled(rect, CornerRadius::ZERO, track_fill);
     if !*value {
-      ui.painter().rect_stroke(rect, CornerRadius::ZERO, Stroke::new(1.0_f32, t.line_strong), StrokeKind::Inside);
+      ui.painter().rect_stroke(
+        rect,
+        CornerRadius::ZERO,
+        Stroke::new(1.0_f32, t.line_strong),
+        StrokeKind::Inside,
+      );
     }
     let knob_size = 12.0;
     let kx = if *value {
@@ -588,8 +716,12 @@ pub fn toggle_switch(ui: &mut Ui, t: &Tokens, value: &mut bool, label: &str) -> 
     } else {
       rect.left() + 3.0
     };
-    let knob = Rect::from_min_size(pos2(kx, rect.center().y - knob_size * 0.5), Vec2::splat(knob_size));
-    ui.painter().rect_filled(knob, CornerRadius::ZERO, t.toggle_knob);
+    let knob = Rect::from_min_size(
+      pos2(kx, rect.center().y - knob_size * 0.5),
+      Vec2::splat(knob_size),
+    );
+    ui.painter()
+      .rect_filled(knob, CornerRadius::ZERO, t.toggle_knob);
     if switch_resp.hovered() {
       ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -634,7 +766,10 @@ pub fn kv_row(ui: &mut Ui, t: &Tokens, key: &str, value: &str, accent: bool) {
   let y = ui.cursor().top();
   let left = ui.min_rect().left();
   let right = ui.max_rect().right();
-  ui.painter().line_segment([pos2(left, y - 3.0), pos2(right, y - 3.0)], Stroke::new(1.0_f32, t.table_divider));
+  ui.painter().line_segment(
+    [pos2(left, y - 3.0), pos2(right, y - 3.0)],
+    Stroke::new(1.0_f32, t.table_divider),
+  );
 }
 
 /// Combo box alinhado com largura flexível e rótulo acima.
@@ -657,6 +792,7 @@ pub fn combo_field<T: Clone + PartialEq + 'static>(
     let width = ui.available_width().max(120.0);
     egui::ComboBox::from_id_salt(id_salt)
       .width(width)
+      .height(360.0)
       .selected_text(selecionado)
       .show_ui(ui, |ui| {
         for (valor, texto) in itens {
@@ -686,14 +822,30 @@ pub fn editor_monogram(ui: &mut Ui, t: &Tokens, nome: &str, idx: usize, size: f3
     .collect::<String>()
     .to_uppercase();
   let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
-  ui.painter().rect_filled(rect, CornerRadius::ZERO, theme::tint(color, if t.dark { 0.22 } else { 0.14 }));
-  ui.painter().rect_stroke(rect, CornerRadius::ZERO, Stroke::new(1.0_f32, theme::tint(color, if t.dark { 0.55 } else { 0.40 })), StrokeKind::Inside);
+  ui.painter().rect_filled(
+    rect,
+    CornerRadius::ZERO,
+    theme::tint(color, if t.dark { 0.22 } else { 0.14 }),
+  );
+  ui.painter().rect_stroke(
+    rect,
+    CornerRadius::ZERO,
+    Stroke::new(
+      1.0_f32,
+      theme::tint(color, if t.dark { 0.55 } else { 0.40 }),
+    ),
+    StrokeKind::Inside,
+  );
   ui.painter().text(
     rect.center(),
     Align2::CENTER_CENTER,
     initials,
     FontId::new(size * 0.36, fam_bold()),
-    if t.dark { color.lerp_to_gamma(Color32::WHITE, 0.35) } else { color.lerp_to_gamma(Color32::BLACK, 0.25) },
+    if t.dark {
+      color.lerp_to_gamma(Color32::WHITE, 0.35)
+    } else {
+      color.lerp_to_gamma(Color32::BLACK, 0.25)
+    },
   );
 }
 
@@ -702,11 +854,13 @@ pub fn progress_bar(ui: &mut Ui, t: &Tokens, value: f32, height: f32) {
   let w = ui.available_width().max(40.0);
   let (rect, _) = ui.allocate_exact_size(vec2(w, height), Sense::hover());
   ui.painter().rect_filled(rect, CornerRadius::ZERO, t.sunken);
-  ui.painter().rect_stroke(rect, CornerRadius::ZERO, t.hairline(), StrokeKind::Inside);
+  ui.painter()
+    .rect_stroke(rect, CornerRadius::ZERO, t.hairline(), StrokeKind::Inside);
   let frac = value.clamp(0.0, 1.0);
   if frac > 0.0 {
     let fill_rect = Rect::from_min_size(rect.min, vec2(rect.width() * frac, rect.height()));
-    ui.painter().rect_filled(fill_rect, CornerRadius::ZERO, t.accent);
+    ui.painter()
+      .rect_filled(fill_rect, CornerRadius::ZERO, t.accent);
   }
 }
 
