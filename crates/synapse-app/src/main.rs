@@ -1,3 +1,5 @@
+// Sem janela de console no Windows nas versões de distribuição.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod andamento;
 mod queue;
 mod theme;

@@ -520,6 +520,8 @@ fn url_miniatura(metadados: &serde_json::Value) -> Option<&str> {
 
 fn comando_preview(ytdlp: PathBuf, url: &str, cookies: Vec<String>) -> Command {
   let mut comando = Command::new(ytdlp);
+  #[cfg(windows)]
+  std::os::windows::process::CommandExt::creation_flags(&mut comando, 0x0800_0000);
   comando
     .args(cookies)
     .args([

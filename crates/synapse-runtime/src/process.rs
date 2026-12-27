@@ -234,13 +234,17 @@ fn encerrar_arvore(pid: u32) {
 fn configurar_grupo(cmd: &mut Command) {
   use std::os::windows::process::CommandExt;
   const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-  cmd.creation_flags(CREATE_NEW_PROCESS_GROUP);
+  // CREATE_NO_WINDOW evita janelas de console piscando.
+  cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | 0x0800_0000);
 }
 
 #[cfg(windows)]
 fn encerrar_arvore(pid: u32) {
   // taskkill /T encerra a árvore de processos no Windows sem depender de Job Objects.
-  let _ = Command::new("taskkill")
+  let mut taskkill = Command::new("taskkill");
+  #[cfg(windows)]
+  std::os::windows::process::CommandExt::creation_flags(&mut taskkill, 0x0800_0000);
+  let _ = taskkill
     .args(["/PID", &pid.to_string(), "/T", "/F"])
     .stdout(Stdio::null())
     .stderr(Stdio::null())

@@ -4,3 +4,5 @@
 cookies*.txt
 *-cookies*.txt
 .DS_Store
+dist/
+build-pkg/

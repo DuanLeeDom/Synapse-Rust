@@ -108,7 +108,10 @@ impl GerenciadorDependencias {
       return v.clone();
     }
     let versao = self.caminho(dep).and_then(|exe| {
-      let saida = Command::new(exe)
+      let mut comando = Command::new(exe);
+      #[cfg(windows)]
+      std::os::windows::process::CommandExt::creation_flags(&mut comando, 0x0800_0000);
+      let saida = comando
         .arg(dep.argumento_versao())
         .output()
         .ok()?;
@@ -163,7 +166,12 @@ impl GerenciadorDependencias {
 
     // 3. PATH do sistema
     let path_var = std::env::var_os("PATH")?;
-    for pasta in std::env::split_paths(&path_var) {
+    let mut pastas: Vec<_> = std::env::split_paths(&path_var).collect();
+    // Apps abertos pelo Finder não herdam o PATH do Homebrew.
+    if cfg!(target_os = "macos") {
+      pastas.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(std::path::PathBuf::from));
+    }
+    for pasta in pastas {
       for nome in dep.nomes() {
         let candidato = pasta.join(nome);
         if e_executavel(&candidato) {
