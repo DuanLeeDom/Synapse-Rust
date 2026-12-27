@@ -1,4 +1,4 @@
-; Instalador do Synapse (Inno Setup). Uso: iscc /DVersao=1.0.0 synapse.iss
+; Instalador do Synapse (Inno Setup). Uso: iscc /DVersao=0.1.0 synapse.iss
 [Setup]
 AppId={{9D2F6C1E-5B7A-4E55-9C1B-3A8D7F0E2B41}
 AppName=Synapse

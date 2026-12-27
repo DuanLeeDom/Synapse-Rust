@@ -3610,7 +3610,7 @@ dependencies = [
 
 [[package]]
 name = "synapse-app"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "eframe",
  "egui",
@@ -3628,7 +3628,7 @@ dependencies = [
 
 [[package]]
 name = "synapse-cli"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -3640,14 +3640,14 @@ dependencies = [
 
 [[package]]
 name = "synapse-core"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "dirs",
 ]
 
 [[package]]
 name = "synapse-runtime"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "hex",
  "log",

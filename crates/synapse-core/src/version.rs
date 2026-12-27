@@ -1,4 +1,4 @@
-pub const VERSAO_APP: &str = "1.0.0";
+pub const VERSAO_APP: &str = "0.1.0";
 pub const REPO_USUARIO: &str = "DuanLeeDom";
 pub const REPO_NOME: &str = "Synapse-Rust";
 pub const URL_API_ULTIMA_RELEASE: &str =

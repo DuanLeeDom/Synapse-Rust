@@ -2,7 +2,7 @@
 
 **Test build (publishes nothing):** GitHub → Actions → Release → Run workflow. Download the artifacts at the bottom of the run.
 
-**Release:** `git tag v1.0.0 && git push origin v1.0.0`. A draft release is created; test it, then publish.
+**Release:** `git tag v0.1.0 && git push origin v0.1.0`. A draft release is created; test it, then publish.
 
 | Platform | Files |
 |---|---|

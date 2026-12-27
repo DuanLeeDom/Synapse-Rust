@@ -1,0 +1,108 @@
+diff --git a/.github/workflows/release.yml b/.github/workflows/release.yml
+index ceafb48..d98f204 100644
+--- a/.github/workflows/release.yml
++++ b/.github/workflows/release.yml
+@@ -67,4 +67,4 @@ jobs:
+         run: |
+           cd dist
+           sha256sum * > SHA256SUMS.txt
+-          gh release create "$GITHUB_REF_NAME" * --repo "$GITHUB_REPOSITORY" --draft --generate-notes
++          gh release create "$GITHUB_REF_NAME" * --repo "$GITHUB_REPOSITORY" --draft --generate-notes $([[ "$GITHUB_REF_NAME" == v0.* || "$GITHUB_REF_NAME" == *-* ]] && echo --prerelease)
+diff --git a/Cargo.lock b/Cargo.lock
+index e510f36..da823a4 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -3610,7 +3610,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "synapse-app"
+-version = "1.0.0"
++version = "0.1.0"
+ dependencies = [
+  "eframe",
+  "egui",
+@@ -3628,7 +3628,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "synapse-cli"
+-version = "1.0.0"
++version = "0.1.0"
+ dependencies = [
+  "anyhow",
+  "clap",
+@@ -3640,14 +3640,14 @@ dependencies = [
+ 
+ [[package]]
+ name = "synapse-core"
+-version = "1.0.0"
++version = "0.1.0"
+ dependencies = [
+  "dirs",
+ ]
+ 
+ [[package]]
+ name = "synapse-runtime"
+-version = "1.0.0"
++version = "0.1.0"
+ dependencies = [
+  "hex",
+  "log",
+diff --git a/Cargo.toml b/Cargo.toml
+index 6c85846..6e91355 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -8,7 +8,7 @@ members = [
+ ]
+ 
+ [workspace.package]
+-version = "1.0.0"
++version = "0.1.0"
+ edition = "2024"
+ license = "MIT OR Apache-2.0"
+ authors = ["Duan Lee"]
+diff --git a/README.md b/README.md
+index 0fcbcd6..10b3d19 100644
+--- a/README.md
++++ b/README.md
+@@ -14,7 +14,7 @@
+   <img alt="100% Rust" src="https://img.shields.io/badge/100%25-Rust-b7410e?style=flat-square&logo=rust">
+   <img alt="macOS · Windows · Linux · FreeBSD" src="https://img.shields.io/badge/macOS%20%C2%B7%20Windows%20%C2%B7%20Linux%20%C2%B7%20FreeBSD-native-0eb56d?style=flat-square">
+   <img alt="License: MIT OR Apache-2.0" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-3a3a3a?style=flat-square">
+-  <img alt="Status: port in progress" src="https://img.shields.io/badge/status-port%20in%20progress-d69e2e?style=flat-square">
++  <img alt="Status: early alpha" src="https://img.shields.io/badge/status-early%20alpha-d69e2e?style=flat-square">
+ </p>
+ 
+ <p align="center">
+diff --git a/crates/synapse-core/src/version.rs b/crates/synapse-core/src/version.rs
+index 97e25e0..def89b2 100644
+--- a/crates/synapse-core/src/version.rs
++++ b/crates/synapse-core/src/version.rs
+@@ -1,4 +1,4 @@
+-pub const VERSAO_APP: &str = "1.0.0";
++pub const VERSAO_APP: &str = "0.1.0";
+ pub const REPO_USUARIO: &str = "DuanLeeDom";
+ pub const REPO_NOME: &str = "Synapse-Rust";
+ pub const URL_API_ULTIMA_RELEASE: &str =
+diff --git a/packaging/README.md b/packaging/README.md
+index 0bd2eb4..01e7f9d 100644
+--- a/packaging/README.md
++++ b/packaging/README.md
+@@ -2,7 +2,7 @@
+ 
+ **Test build (publishes nothing):** GitHub → Actions → Release → Run workflow. Download the artifacts at the bottom of the run.
+ 
+-**Release:** `git tag v1.0.0 && git push origin v1.0.0`. A draft release is created; test it, then publish.
++**Release:** `git tag v0.1.0 && git push origin v0.1.0`. A draft release is created; test it, then publish.
+ 
+ | Platform | Files |
+ |---|---|
+diff --git a/packaging/windows/synapse.iss b/packaging/windows/synapse.iss
+index f696268..37079a0 100644
+--- a/packaging/windows/synapse.iss
++++ b/packaging/windows/synapse.iss
+@@ -1,4 +1,4 @@
+-; Instalador do Synapse (Inno Setup). Uso: iscc /DVersao=1.0.0 synapse.iss
++; Instalador do Synapse (Inno Setup). Uso: iscc /DVersao=0.1.0 synapse.iss
+ [Setup]
+ AppId={{9D2F6C1E-5B7A-4E55-9C1B-3A8D7F0E2B41}
+ AppName=Synapse
