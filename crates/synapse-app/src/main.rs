@@ -1,3 +1,4 @@
+mod andamento;
 mod queue;
 mod theme;
 mod views;
@@ -53,6 +54,7 @@ pub struct DepSnapshot {
 #[derive(Debug, Clone)]
 pub enum Evento {
   Log(String),
+  Andamento(andamento::Andamento),
   Concluido(bool, String),
   DepsAtualizadas(Vec<DepSnapshot>),
 }
@@ -60,6 +62,7 @@ pub enum Evento {
 pub struct Estado {
   pub log: Log,
   pub progresso: f32,
+  pub andamento: andamento::Andamento,
   pub ocupado: bool,
   pub status_texto: String,
   pub ultimo_erro: bool,
@@ -74,6 +77,7 @@ impl Estado {
     Self {
       log: Arc::new(Mutex::new(Vec::new())),
       progresso: 0.0,
+      andamento: Default::default(),
       ocupado: false,
       status_texto: "Pronto".into(),
       ultimo_erro: false,
@@ -112,6 +116,15 @@ impl Estado {
             format!("[ERRO] {msg}")
           });
         }
+        Evento::Andamento(novo) => {
+          if novo.fase != self.andamento.fase {
+            self.progresso = 0.0;
+          }
+          if let Some(fracao) = novo.fracao {
+            self.progresso = fracao;
+          }
+          self.andamento = novo;
+        }
         Evento::DepsAtualizadas(lista) => {
           novas_deps = Some(lista);
         }
@@ -127,6 +140,7 @@ impl Estado {
     self.ocupado = true;
     self.ultimo_erro = false;
     self.progresso = 0.0;
+    self.andamento = Default::default();
     self.status_texto = titulo.into();
     self.cancelar = Arc::new(AtomicBool::new(false));
     self.log.lock().expect("log").clear();
@@ -134,6 +148,31 @@ impl Estado {
     let log = Arc::clone(&self.log);
     let tx = self.tx.clone();
     thread::spawn(move || tarefa(cancel, log, tx));
+  }
+}
+
+fn registrar_saida(
+  trecho: &str,
+  duracao: &mut Option<f32>,
+  log: &Log,
+  tx: &std::sync::mpsc::Sender<Evento>,
+) {
+  let linhas: Vec<&str> = trecho
+    .split(['\r', '\n'])
+    .filter(|linha| !linha.trim().is_empty())
+    .collect();
+  for linha in &linhas {
+    if let Some(novo) = andamento::ler(linha, duracao) {
+      let _ = tx.send(Evento::Andamento(novo));
+    }
+  }
+  if !linhas.is_empty() {
+    let mut log = log.lock().expect("log");
+    log.extend(linhas.into_iter().map(str::to_string));
+    let excesso = log.len().saturating_sub(400);
+    if excesso > 0 {
+      log.drain(0..excesso);
+    }
   }
 }
 
@@ -324,23 +363,11 @@ impl App {
       programa.display(),
       argumentos.join(" ")
     )));
+    let mut duracao = None;
     loop {
       let trecho = proc.ler_disponivel();
       if !trecho.is_empty() {
-        {
-          let mut l = log.lock().expect("log");
-          for linha in trecho.lines() {
-            let trimmed = linha.trim_end();
-            if !trimmed.is_empty() {
-              l.push(trimmed.to_string());
-            }
-          }
-          let excesso = l.len().saturating_sub(400);
-          if excesso > 0 {
-            l.drain(0..excesso);
-          }
-        }
-        let _ = tx.send(Evento::Log(String::new()));
+        registrar_saida(&trecho, &mut duracao, &log, &tx);
       }
       if cancel.load(Ordering::Relaxed) {
         proc.encerrar(ModoEncerramento::Suave);
@@ -352,7 +379,12 @@ impl App {
       }
       thread::sleep(std::time::Duration::from_millis(25));
     }
-    match proc.aguardar() {
+    let resultado = proc.aguardar();
+    let trecho = proc.ler_disponivel();
+    if !trecho.is_empty() {
+      registrar_saida(&trecho, &mut duracao, &log, &tx);
+    }
+    match resultado {
       Ok(0) => true,
       Ok(code) => {
         let _ = tx.send(Evento::Log(format!("[ERRO] código de saída {code}")));
@@ -392,6 +424,7 @@ impl App {
     let ffmpeg = self.dep_caminho(Dependencia::Ffmpeg);
     let ffmpeg_dir = ffmpeg.as_deref().and_then(|caminho| caminho.parent());
     let args = o.montar_ytdlp(&cookies, ffmpeg_dir, intermedio);
+    let args: Vec<String> = std::iter::once("--no-quiet".into()).chain(args).collect();
     let _ = std::fs::create_dir_all(&o.pasta);
     let _ = std::fs::create_dir_all(o.pasta_temporaria());
 
@@ -461,7 +494,16 @@ impl App {
               .and_then(|s| s.to_str())
               .unwrap_or(&nome_base),
           );
-          let fargs = o.montar_ffmpeg(&entrada, &saida);
+          let mut fargs = o.montar_ffmpeg(&entrada, &saida);
+          if let Some(indice) = fargs.iter().position(|argumento| argumento == "-loglevel")
+            && let Some(nivel) = fargs.get_mut(indice + 1)
+          {
+            *nivel = "info".into();
+          }
+          let _ = tx.send(Evento::Andamento(andamento::Andamento {
+            fase: andamento::CONVERTENDO,
+            ..Default::default()
+          }));
           let ok2 = Self::executar_comando(ffmpeg, fargs, cancel, log, tx.clone());
           let _ = std::fs::remove_file(&entrada);
           let _ = tx.send(Evento::Concluido(

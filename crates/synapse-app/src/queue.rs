@@ -1,6 +1,9 @@
 //! Fila de downloads: um item por vez; os demais continuam editáveis.
+use crate::andamento;
+use crate::widgets::{Icon, icon_button, paint_icon};
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Mutex, OnceLock};
@@ -9,6 +12,10 @@ use std::time::Duration;
 use std::{
   collections::{HashMap, HashSet},
   io::Read,
+};
+use synapse_core::catalog::{codec_audio, codec_video, container, resolucao};
+use synapse_core::download_model::{
+  EscolhaFps, EscolhaResolucao, ModoConteudo, ModoQualidadeVideo,
 };
 
 const MAX_PREVIEW_BYTES: u64 = 8 * 1024 * 1024;
@@ -38,6 +45,11 @@ pub struct Item {
   pub opcoes: DownloadOpcoes,
   pub status: Status,
   preview: Preview,
+  /// Título e dados da origem, informados pelo yt-dlp.
+  info: Arc<OnceLock<(String, String)>>,
+  erro: String,
+  fase: u8,
+  detalhes: bool,
   favicon: Preview,
   preview_request_id: u64,
 }
@@ -114,6 +126,10 @@ impl App {
       opcoes: o,
       status: Status::Pendente,
       preview: Preview::Loading,
+      info: Default::default(),
+      erro: String::new(),
+      fase: 0,
+      detalhes: false,
       favicon: Preview::Loading,
       preview_request_id: 0,
     });
@@ -174,6 +190,7 @@ impl App {
       item.status = Status::Pendente;
       if url_atualizada.is_some() {
         item.preview = Preview::Loading;
+        item.info = Default::default();
         item.favicon = Preview::Loading;
       }
       url_atualizada
@@ -206,8 +223,15 @@ impl App {
     if let Some(ytdlp) = ytdlp {
       let tx = self.fila.preview_tx.clone();
       let media_url = url.clone();
+      let info = self
+        .fila
+        .itens
+        .iter()
+        .find(|item| item.id == id)
+        .map(|item| Arc::clone(&item.info))
+        .unwrap_or_default();
       thread::spawn(move || {
-        let resultado = baixar_preview(ytdlp, &media_url, cookies);
+        let resultado = baixar_preview(ytdlp, &media_url, cookies, &info);
         let _ = tx.send((id, request_id, Recurso::Miniatura, resultado));
       });
     } else if let Some(item) = self.fila.itens.iter_mut().find(|item| item.id == id) {
@@ -315,10 +339,18 @@ impl App {
       return;
     }
     if let Some(id) = self.fila.ativo.take() {
+      let mensagem = self.estado.status_texto.clone();
+      let fase = self.estado.andamento.fase;
       let cancelado = self.estado.cancelar.load(Ordering::Relaxed);
       let erro = self.estado.ultimo_erro;
       // Item removido em andamento não é encontrado: a fila segue para o próximo.
       if let Some(item) = self.fila.itens.iter_mut().find(|i| i.id == id) {
+        item.fase = fase;
+        item.erro = if erro && !cancelado {
+          mensagem
+        } else {
+          String::new()
+        };
         item.status = if cancelado {
           self.fila.rodando = false;
           Status::Pendente
@@ -357,7 +389,12 @@ impl App {
   }
 }
 
-fn baixar_preview(ytdlp: PathBuf, url: &str, cookies: Vec<String>) -> Result<Vec<u8>, String> {
+fn baixar_preview(
+  ytdlp: PathBuf,
+  url: &str,
+  cookies: Vec<String>,
+  info: &OnceLock<(String, String)>,
+) -> Result<Vec<u8>, String> {
   let saida = comando_preview(ytdlp, url, cookies)
     .output()
     .map_err(|e| format!("Não foi possível consultar os dados da prévia: {e}"))?;
@@ -370,31 +407,65 @@ fn baixar_preview(ytdlp: PathBuf, url: &str, cookies: Vec<String>) -> Result<Vec
       ));
     }
   };
-  let Some(thumbnail) = url_miniatura(&metadados) else {
-    if !saida.status.success() {
-      return Err(erro_previa_ytdlp(&saida.stderr));
-    }
-    return Err("yt-dlp não retornou uma URL de miniatura para esta mídia.".into());
-  };
-  let thumbnail = reqwest::Url::parse(thumbnail)
-    .map_err(|e| format!("yt-dlp retornou uma URL de miniatura inválida: {e}"))?;
-  if !matches!(thumbnail.scheme(), "http" | "https") {
-    return Err("A URL da miniatura não usa HTTP ou HTTPS.".into());
-  }
+  let _ = info.set(resumo_origem(&metadados));
   let cliente = reqwest::blocking::Client::builder()
     .timeout(Duration::from_secs(10))
     .build()
     .map_err(|e| format!("Não foi possível preparar a captura da miniatura: {e}"))?;
-  let resposta = cliente
-    .get(thumbnail)
-    .send()
-    .and_then(reqwest::blocking::Response::error_for_status)
-    .map_err(|e| format!("Não foi possível buscar a miniatura: {e}"))?;
-  let bytes = resposta_limitada(resposta, MAX_PREVIEW_BYTES)
-    .map_err(|e| format!("Não foi possível ler a miniatura: {e}"))?;
-  image::guess_format(&bytes)
-    .map_err(|e| format!("A URL não retornou uma imagem compatível: {e}"))?;
-  Ok(bytes)
+  let mut falha = if saida.status.success() {
+    "yt-dlp não retornou uma miniatura para esta mídia.".to_string()
+  } else {
+    erro_previa_ytdlp(&saida.stderr)
+  };
+  for endereco in urls_miniaturas(&metadados).take(6) {
+    let bytes = cliente
+      .get(endereco)
+      .send()
+      .and_then(reqwest::blocking::Response::error_for_status)
+      .map_err(|e| e.to_string())
+      .and_then(|r| resposta_limitada(r, MAX_PREVIEW_BYTES).map_err(|e| e.to_string()));
+    match bytes {
+      Ok(bytes) if image::guess_format(&bytes).is_ok() => return Ok(bytes),
+      Ok(_) => falha = "A URL não retornou uma imagem compatível.".into(),
+      Err(e) => falha = format!("Não foi possível buscar a miniatura: {e}"),
+    }
+  }
+  Err(falha)
+}
+
+fn resumo_origem(m: &serde_json::Value) -> (String, String) {
+  let numero = |chave: &str| m.get(chave).and_then(serde_json::Value::as_f64);
+  let mut partes = Vec::new();
+  if let (Some(l), Some(a)) = (numero("width"), numero("height")) {
+    partes.push(format!("{l:.0}×{a:.0}"));
+  }
+  if let Some(d) = numero("duration") {
+    let d = d as u64;
+    partes.push(format!("{}:{:02}", d / 60, d % 60));
+  }
+  let titulo = m
+    .get("title")
+    .and_then(serde_json::Value::as_str)
+    .unwrap_or("");
+  (titulo.to_string(), partes.join(" · "))
+}
+
+fn urls_miniaturas(metadados: &serde_json::Value) -> impl Iterator<Item = &str> {
+  let alternativas = metadados
+    .get("thumbnails")
+    .and_then(serde_json::Value::as_array);
+  url_miniatura(metadados)
+    .into_iter()
+    .chain(
+      alternativas
+        .into_iter()
+        .flatten()
+        .rev()
+        .filter_map(|imagem| imagem.get("url").and_then(serde_json::Value::as_str)),
+    )
+    .filter(|url| {
+      reqwest::Url::parse(url).is_ok_and(|url| matches!(url.scheme(), "http" | "https"))
+    })
 }
 
 fn erro_previa_ytdlp(stderr: &[u8]) -> String {
@@ -454,7 +525,7 @@ fn comando_preview(ytdlp: PathBuf, url: &str, cookies: Vec<String>) -> Command {
     .args([
       "--dump-single-json",
       "--skip-download",
-      "--ignore-errors",
+      "--ignore-no-formats-error",
       "--no-playlist",
       "--no-warnings",
       "--socket-timeout",
@@ -694,7 +765,275 @@ fn baixar_favicon(url: &str) -> Result<Vec<u8>, String> {
   })
 }
 
+enum Acao {
+  Editar,
+  Remover,
+  Previa,
+  Abrir,
+}
+
+const BOTAO: f32 = 28.0;
+const MINIATURA: egui::Vec2 = egui::vec2(112.0, 63.0);
+
+fn etapas(ui: &mut Ui, t: &Tokens, converte: bool, fase: u8, atual: Option<&andamento::Andamento>) {
+  let nomes = [
+    "Identificar",
+    "Baixar",
+    if converte { "Converter" } else { "Finalizar" },
+  ];
+  let posicao = match fase {
+    andamento::CONVERTENDO => 2,
+    andamento::FINALIZANDO if converte => 1,
+    outra => usize::from(outra),
+  };
+  ui.horizontal(|ui| {
+    for (indice, nome) in nomes.into_iter().enumerate() {
+      if indice > 0 {
+        ui.weak("—");
+      }
+      let (area, _) = ui.allocate_exact_size(egui::Vec2::splat(8.0), egui::Sense::hover());
+      let cor = if indice <= posicao {
+        ui.visuals().strong_text_color()
+      } else {
+        t.muted
+      };
+      if indice < posicao {
+        ui.painter().circle_filled(area.center(), 4.0, cor);
+      } else {
+        ui.painter().circle_stroke(
+          area.center(),
+          3.5,
+          egui::Stroke::new(if indice == posicao { 2.0_f32 } else { 1.0_f32 }, cor),
+        );
+      }
+      let texto = egui::RichText::new(nome).small();
+      ui.label(if indice == posicao {
+        texto.strong()
+      } else {
+        texto.weak()
+      });
+    }
+    let Some(atual) = atual else {
+      return;
+    };
+    let Some(fracao) = atual.fracao else {
+      ui.spinner();
+      ui.small(if fase == andamento::FINALIZANDO {
+        "finalizando"
+      } else {
+        "em andamento"
+      });
+      return;
+    };
+    let restante = atual
+      .restante
+      .as_ref()
+      .map_or(String::new(), |restante| format!(" · falta {restante}"));
+    let texto = format!("{:.0}%{restante}", fracao * 100.0);
+    ui.add(
+      egui::ProgressBar::new(fracao)
+        .desired_height(14.0)
+        .text(texto),
+    );
+  });
+}
+
+/// Item compacto: essencial sempre visível, técnico sob demanda.
+fn linha(
+  ui: &mut Ui,
+  t: &Tokens,
+  item: &mut Item,
+  indice: usize,
+  atual: &andamento::Andamento,
+) -> Option<Acao> {
+  let mut acao = None;
+  let Item {
+    id,
+    opcoes: o,
+    status,
+    preview,
+    favicon,
+    info,
+    erro,
+    fase,
+    detalhes,
+    ..
+  } = item;
+  let (nome_status, tom) = match status {
+    Status::Pendente => ("Na fila", Tone::Neutral),
+    Status::Baixando => ("Baixando", Tone::Warn),
+    Status::Feito => ("Concluído", Tone::Good),
+    Status::Falhou => ("Falhou", Tone::Bad),
+  };
+  let (titulo, origem) = info
+    .get()
+    .map_or(("", ""), |(a, b)| (a.as_str(), b.as_str()));
+  let titulo = if titulo.is_empty() {
+    o.url.as_str()
+  } else {
+    titulo
+  };
+
+  ui.horizontal(|ui| {
+    ui.dnd_drag_source(egui::Id::new(("fila_arrastar", *id)), *id, |ui| {
+      let (area, resposta) = ui.allocate_exact_size(egui::vec2(16.0, BOTAO), egui::Sense::hover());
+      paint_icon(ui.painter(), area, Icon::List, t.muted);
+      resposta.on_hover_text("Arraste para reordenar");
+    });
+    ui.weak(format!("{:02}", indice + 1));
+    ui.allocate_ui_with_layout(
+      MINIATURA,
+      egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+      |ui| {
+        ui.set_min_size(MINIATURA);
+        match preview {
+          Preview::Loading => {
+            ui.spinner();
+          }
+          Preview::Ready(textura) => {
+            let original = textura.size_vec2();
+            let escala = (MINIATURA.x / original.x).min(MINIATURA.y / original.y);
+            ui.add(egui::Image::new((textura.id(), original * escala)));
+          }
+          Preview::Unavailable(falha) => {
+            let dica = format!("{falha}\nClique para tentar novamente.");
+            if ui.small_button("Sem prévia").on_hover_text(dica).clicked() {
+              acao = Some(Acao::Previa);
+            }
+          }
+        }
+      },
+    );
+    ui.vertical(|ui| {
+      ui.spacing_mut().item_spacing.y = 3.0;
+      // Status e ações primeiro, à direita; o título ocupa o restante.
+      ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+          // Todas as ações usam o mesmo botão quadrado, com ícone desenhado.
+          if icon_button(ui, t, Icon::Trash, false, BOTAO, "Remover").clicked() {
+            acao = Some(Acao::Remover);
+          }
+          if icon_button(ui, t, Icon::Folder, false, BOTAO, "Abrir pasta de destino").clicked() {
+            acao = Some(Acao::Abrir);
+          }
+          ui.add_enabled_ui(*status != Status::Baixando, |ui| {
+            if icon_button(ui, t, Icon::Edit, false, BOTAO, "Editar").clicked() {
+              acao = Some(Acao::Editar);
+            }
+          });
+          if *status == Status::Falhou
+            && icon_button(ui, t, Icon::Refresh, false, BOTAO, "Tentar novamente").clicked()
+          {
+            *status = Status::Pendente;
+          }
+          let (seta, dica) = if *detalhes {
+            (Icon::ChevronUp, "Ocultar detalhes")
+          } else {
+            (Icon::ChevronDown, "Ver detalhes")
+          };
+          if icon_button(ui, t, seta, *detalhes, BOTAO, dica).clicked() {
+            *detalhes = !*detalhes;
+          }
+          widgets::status_pill(ui, t, nome_status, tom);
+          ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.add(egui::Label::new(egui::RichText::new(titulo).strong()).truncate());
+          });
+        });
+      });
+
+      let video = o.modo_conteudo == ModoConteudo::Video;
+      let ffmpeg = o.exige_ffmpeg();
+      let formato = if ffmpeg {
+        container(o.container).rotulo
+      } else {
+        "Formato original"
+      };
+      let resolucao_saida = match o.resolucao {
+        _ if !video => "Somente áudio".to_string(),
+        EscolhaResolucao::Original => "Resolução original".to_string(),
+        EscolhaResolucao::Predefinida => resolucao(o.indice_res).rotulo.to_string(),
+        EscolhaResolucao::Personalizada => format!("{}×{}", o.largura, o.altura),
+      };
+      let por_taxa = video
+        && o.modo_qualidade_video == ModoQualidadeVideo::TaxaBits
+        && codec_video(o.codec_video).aceita_taxa_bits;
+      let qualidade = if !ffmpeg {
+        "Qualidade original".to_string()
+      } else if por_taxa {
+        format!("{} kbps", o.taxa_bits_video)
+      } else if video && o.qualidade_video_definida {
+        format!("Qualidade {}", o.qualidade_video)
+      } else if !video && o.qualidade_audio_definida {
+        format!("Qualidade {}", o.qualidade_audio)
+      } else {
+        "Qualidade padrão".to_string()
+      };
+      ui.horizontal(|ui| {
+        ui.label(format!("{formato}  •  {resolucao_saida}  •  {qualidade}"));
+        if !origem.is_empty() {
+          ui.weak(format!("Origem: {origem}"));
+        }
+      });
+      ui.horizontal(|ui| {
+        match favicon {
+          Preview::Ready(icone) => {
+            ui.add(egui::Image::new((icone.id(), egui::vec2(14.0, 14.0))));
+          }
+          Preview::Loading | Preview::Unavailable(_) => {}
+        }
+        ui.weak(dominio(&o.url));
+        let (area, _) = ui.allocate_exact_size(egui::Vec2::splat(14.0), egui::Sense::hover());
+        paint_icon(ui.painter(), area, Icon::Folder, t.muted);
+        let destino = o.pasta.display().to_string();
+        ui.add(egui::Label::new(egui::RichText::new(destino).weak().small()).truncate());
+      });
+      match status {
+        Status::Baixando => etapas(ui, t, o.exige_ffmpeg(), atual.fase, Some(atual)),
+        Status::Falhou => etapas(ui, t, o.exige_ffmpeg(), *fase, None),
+        _ => {}
+      }
+      if *status == Status::Falhou && !erro.is_empty() {
+        ui.colored_label(ui.visuals().error_fg_color, erro.as_str());
+      }
+    });
+  });
+
+  if *detalhes {
+    ui.separator();
+    egui::Grid::new(("fila_detalhes", *id))
+      .num_columns(2)
+      .spacing([16.0, 3.0])
+      .show(ui, |ui| {
+        let mut campo = |nome: &str, valor: String| {
+          ui.weak(nome);
+          ui.add(egui::Label::new(valor).truncate());
+          ui.end_row();
+        };
+        campo("Link", o.url.clone());
+        if o.exige_ffmpeg() {
+          campo("Contêiner", container(o.container).rotulo.into());
+          if o.modo_conteudo == ModoConteudo::Video {
+            campo("Codec de vídeo", codec_video(o.codec_video).rotulo.into());
+          }
+          campo("Codec de áudio", codec_audio(o.codec_audio).rotulo.into());
+          if o.qualidade_audio_definida {
+            campo("Qualidade de áudio", o.qualidade_audio.to_string());
+          }
+        } else {
+          campo("Processamento", "Somente yt-dlp, sem conversão".into());
+        }
+        if o.fps == EscolhaFps::Personalizado {
+          campo("Quadros por segundo", o.fps_valor.to_string());
+        }
+      });
+    ui.hyperlink_to("Abrir link", &o.url);
+  }
+  acao
+}
+
 pub fn painel(app: &mut App, ui: &mut Ui, t: &Tokens) {
+  let atual = app.estado.andamento.clone();
+  let mut abrir = None;
   widgets::card(ui, t, |ui| {
     let titulo = format!("Fila de downloads ({})", app.fila.itens.len());
     widgets::card_title(
@@ -753,84 +1092,16 @@ pub fn painel(app: &mut App, ui: &mut Ui, t: &Tokens) {
     for indice in 0..total {
       let item = &mut app.fila.itens[indice];
       let id = item.id;
-      let (nome_status, tom) = match item.status {
-        Status::Pendente => ("Na fila", Tone::Neutral),
-        Status::Baixando => ("Baixando", Tone::Warn),
-        Status::Feito => ("Concluído", Tone::Good),
-        Status::Falhou => ("Falhou", Tone::Bad),
-      };
-      let Item {
-        opcoes,
-        status,
-        preview,
-        favicon,
-        ..
-      } = item;
       let (zona, payload) = ui
         .push_id(("fila_item", id), |ui| {
           ui.dnd_drop_zone::<u64, _>(egui::Frame::group(ui.style()), |ui| {
-            ui.horizontal_top(|ui| {
-              ui.allocate_ui_with_layout(
-                egui::vec2(132.0, 96.0),
-                egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
-                |ui| match preview {
-                  Preview::Loading => {
-                    ui.label("Carregando prévia…");
-                  }
-                  Preview::Ready(texture) => {
-                    let original = texture.size_vec2();
-                    let escala = (128.0 / original.x).min(92.0 / original.y);
-                    let tamanho = original * escala;
-                    ui.add(egui::Image::new((texture.id(), tamanho)));
-                  }
-                  Preview::Unavailable(erro) => {
-                    ui.vertical_centered(|ui| {
-                      ui.label("Prévia indisponível").on_hover_text(erro.as_str());
-                      if ui.small_button("Tentar novamente").clicked() {
-                        tentar_previa = Some(id);
-                      }
-                    });
-                  }
-                },
-              );
-              ui.vertical(|ui| {
-                ui.horizontal_wrapped(|ui| {
-                  ui.strong(format!("{:02}", indice + 1));
-                  ui.dnd_drag_source(egui::Id::new(("fila_arrastar", id)), id, |ui| {
-                    ui.label("⠿").on_hover_text("Arraste para reordenar");
-                  });
-                  match favicon {
-                    Preview::Loading => {
-                      ui.label("◌").on_hover_text("Buscando o ícone do site…");
-                    }
-                    Preview::Ready(texture) => {
-                      ui.add(egui::Image::new((texture.id(), egui::vec2(18.0, 18.0))));
-                    }
-                    Preview::Unavailable(erro) => {
-                      ui.label("◎").on_hover_text(erro.as_str());
-                    }
-                  }
-                  ui.label(dominio(&opcoes.url));
-                  widgets::status_pill(ui, t, nome_status, tom);
-                });
-                ui.add(egui::Label::new(opcoes.url.as_str()).truncate());
-                ui.horizontal_wrapped(|ui| {
-                  ui.hyperlink_to("Abrir link", &opcoes.url);
-                  if ui
-                    .add_enabled(*status != Status::Baixando, egui::Button::new("Editar"))
-                    .clicked()
-                  {
-                    editar_item = Some(id);
-                  }
-                  if *status == Status::Falhou && ui.button("Tentar novamente").clicked() {
-                    *status = Status::Pendente;
-                  }
-                  if ui.button("Remover").clicked() {
-                    remover = Some(id);
-                  }
-                });
-              });
-            });
+            match linha(ui, t, item, indice, &atual) {
+              Some(Acao::Editar) => editar_item = Some(id),
+              Some(Acao::Remover) => remover = Some(id),
+              Some(Acao::Previa) => tentar_previa = Some(id),
+              Some(Acao::Abrir) => abrir = Some(item.opcoes.pasta.clone()),
+              None => {}
+            }
           })
         })
         .inner;
@@ -843,6 +1114,11 @@ pub fn painel(app: &mut App, ui: &mut Ui, t: &Tokens) {
       }
     }
 
+    if let Some(pasta) = abrir
+      && let Err(erro) = open::that(&pasta)
+    {
+      app.aviso = format!("Não foi possível abrir {}: {erro}", pasta.display());
+    }
     if let Some(id) = remover {
       if app.fila.ativo == Some(id) {
         app.parar_atual();
@@ -878,7 +1154,9 @@ pub fn painel(app: &mut App, ui: &mut Ui, t: &Tokens) {
 
 #[cfg(test)]
 mod tests {
-  use super::{comando_preview, dominio, links_de_icone, url_miniatura};
+  use super::{
+    comando_preview, dominio, links_de_icone, resumo_origem, url_miniatura, urls_miniaturas,
+  };
   use std::path::PathBuf;
 
   #[test]
@@ -919,6 +1197,7 @@ mod tests {
       .collect();
     assert_eq!(&argumentos[..2], ["--cookies", "cookies.txt"]);
     assert!(argumentos.contains(&"--dump-single-json".into()));
+    assert!(argumentos.contains(&"--ignore-no-formats-error".into()));
     assert_eq!(
       argumentos.last().unwrap(),
       "https://youtube.com/watch?v=abc"
@@ -936,6 +1215,40 @@ mod tests {
     assert_eq!(
       url_miniatura(&metadados),
       Some("https://i.ytimg.com/first.jpg")
+    );
+  }
+
+  #[test]
+  fn encontra_miniaturas_alternativas_http() {
+    let metadados = serde_json::json!({
+      "thumbnail": "https://i.ytimg.com/preferida.jpg",
+      "thumbnails": [
+        {"url": "https://i.ytimg.com/baixa.jpg"},
+        {"url": "https://i.ytimg.com/alta.jpg"},
+        {"url": "file:///miniatura.jpg"}
+      ]
+    });
+    assert_eq!(
+      urls_miniaturas(&metadados).collect::<Vec<_>>(),
+      [
+        "https://i.ytimg.com/preferida.jpg",
+        "https://i.ytimg.com/alta.jpg",
+        "https://i.ytimg.com/baixa.jpg"
+      ]
+    );
+  }
+
+  #[test]
+  fn resume_titulo_resolucao_e_duracao_da_origem() {
+    let metadados = serde_json::json!({
+      "title": "Vídeo de teste",
+      "width": 1920,
+      "height": 1080,
+      "duration": 125
+    });
+    assert_eq!(
+      resumo_origem(&metadados),
+      ("Vídeo de teste".into(), "1920×1080 · 2:05".into())
     );
   }
 }

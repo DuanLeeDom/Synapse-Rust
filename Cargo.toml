@@ -10,9 +10,9 @@ members = [
 [workspace.package]
 version = "1.0.0"
 edition = "2024"
-license = "MIT"
+license = "MIT OR Apache-2.0"
 authors = ["Duan Lee"]
-repository = "https://github.com/DuanLeeDom/Synapse"
+repository = "https://github.com/DuanLeeDom/Synapse-Rust"
 
 [workspace.dependencies]
 synapse-core = { path = "crates/synapse-core" }

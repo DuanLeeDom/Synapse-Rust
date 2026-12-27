@@ -15,6 +15,9 @@ pub enum Icon {
   Folder,
   Copy,
   Trash,
+  Edit,
+  ChevronDown,
+  ChevronUp,
   Close,
   Grid,
   List,
@@ -59,6 +62,22 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
   let st = Stroke::new(1.4_f32, color);
 
   match icon {
+    Icon::Edit => {
+      // Lápis: corpo inclinado, ponta e base.
+      let ponta = pos2(c.x - s * 0.8, c.y + s * 0.8);
+      let a = pos2(c.x - s * 0.7, c.y + s * 0.3);
+      let b = pos2(c.x - s * 0.3, c.y + s * 0.7);
+      let topo_a = pos2(c.x + s * 0.45, c.y - s * 0.85);
+      let topo_b = pos2(c.x + s * 0.85, c.y - s * 0.45);
+      for linha in [[ponta, a], [a, topo_a], [topo_a, topo_b], [topo_b, b], [b, ponta]] {
+        painter.line_segment(linha, st);
+      }
+    }
+    Icon::ChevronDown | Icon::ChevronUp => {
+      let d = if icon == Icon::ChevronDown { s * 0.35 } else { -s * 0.35 };
+      painter.line_segment([pos2(c.x - s * 0.7, c.y - d), pos2(c.x, c.y + d)], st);
+      painter.line_segment([pos2(c.x, c.y + d), pos2(c.x + s * 0.7, c.y - d)], st);
+    }
     Icon::Sun => {
       painter.circle_stroke(c, s * 0.46, st);
       for i in 0..8 {

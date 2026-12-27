@@ -1,4 +1,4 @@
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -130,17 +130,56 @@ impl Drop for ProcessoGerenciado {
 }
 
 fn drenar<R: Read>(reader: R, buffer: Buffer) {
-  let mut leitor = BufReader::new(reader);
+  let mut leitor = reader;
+  let mut bloco = [0u8; 4096];
   let mut linha = Vec::new();
   loop {
-    linha.clear();
-    match leitor.read_until(b'\n', &mut linha) {
-      Ok(0) | Err(_) => break,
-      Ok(_) => {
-        let mut buf = buffer.lock().expect("buffer de saída");
-        buf.extend_from_slice(&linha);
+    match leitor.read(&mut bloco) {
+      Ok(0) | Err(_) => {
+        if !linha.is_empty() {
+          buffer
+            .lock()
+            .expect("buffer de saída")
+            .extend_from_slice(&linha);
+        }
+        break;
+      }
+      Ok(tamanho) => {
+        let mut inicio = 0;
+        for (indice, byte) in bloco[..tamanho].iter().enumerate() {
+          if matches!(byte, b'\r' | b'\n') {
+            linha.extend_from_slice(&bloco[inicio..=indice]);
+            let mut buf = buffer.lock().expect("buffer de saída");
+            buf.extend_from_slice(&linha);
+            linha.clear();
+            inicio = indice + 1;
+          }
+        }
+        if inicio < tamanho {
+          linha.extend_from_slice(&bloco[inicio..tamanho]);
+        }
       }
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::{Buffer, drenar};
+  use std::io::Cursor;
+  use std::sync::{Arc, Mutex};
+
+  #[test]
+  fn drena_saida_separada_por_carriage_return_e_newline() {
+    let buffer: Buffer = Arc::new(Mutex::new(Vec::new()));
+    drenar(
+      Cursor::new(b"[download] 50%\rframe=1\nultimo trecho"),
+      Arc::clone(&buffer),
+    );
+    assert_eq!(
+      buffer.lock().unwrap().as_slice(),
+      b"[download] 50%\rframe=1\nultimo trecho"
+    );
   }
 }
 

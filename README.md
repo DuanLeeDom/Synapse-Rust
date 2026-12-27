@@ -13,7 +13,7 @@
 <p align="center">
   <img alt="100% Rust" src="https://img.shields.io/badge/100%25-Rust-b7410e?style=flat-square&logo=rust">
   <img alt="macOS · Windows · Linux · FreeBSD" src="https://img.shields.io/badge/macOS%20%C2%B7%20Windows%20%C2%B7%20Linux%20%C2%B7%20FreeBSD-native-0eb56d?style=flat-square">
-  <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-3a3a3a?style=flat-square">
+  <img alt="License: MIT OR Apache-2.0" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-3a3a3a?style=flat-square">
   <img alt="Status: port in progress" src="https://img.shields.io/badge/status-port%20in%20progress-d69e2e?style=flat-square">
 </p>
 
@@ -179,6 +179,7 @@ Command names, options and the interface are currently in Portuguese.
 - **Portable settings:** `synapse.ini` in the platform's configuration directory.
 - **Heritage:** a Rust port of the original Synapse, written in Pascal/Lazarus.
 - **Craft conventions:** pure Rust, egui, 2-space indentation and libraries kept apart from the app.
+- **Architecture:** see [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for design principles and planned editor profiles.
 
 ## Get started
 
@@ -202,15 +203,17 @@ cargo test --workspace               # the test suite
 
 Still to be ported:
 
-- Persistent queues with per-item states and drag-to-reorder
-- Thumbnail generation and `ffprobe`/`identify` services
+- Persistent queue storage across app restarts
+- Local-media thumbnail generation and `ffprobe`/`identify` services
 - Update dialog with background download and installer launch
 - Closing the browser to release its cookie database on Windows, and GPU encoder detection
 - Editor logos and a separate translation catalog
 
 ## License and credits
 
-Synapse is licensed under MIT, as declared in `Cargo.toml`. Copyright (c) Duan Lee.
+Synapse was created by Duan Lee and is dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option. Copyright (c) 2026 Duan Lee and the Synapse contributors. See [NOTICE](NOTICE).
+
+[Contributing](CONTRIBUTING.md) · [Security Policy](SECURITY.md) · [Accessibility](ACCESSIBILITY.md)
 
 The Figtree and JetBrains Mono fonts keep their own licenses, found in [`assets/fonts/`](assets/fonts/). Icon provenance is documented in [`assets/app-icon/`](assets/app-icon/README.md).
 

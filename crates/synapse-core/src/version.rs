@@ -1,13 +1,13 @@
 pub const VERSAO_APP: &str = "1.0.0";
 pub const REPO_USUARIO: &str = "DuanLeeDom";
-pub const REPO_NOME: &str = "Synapse";
+pub const REPO_NOME: &str = "Synapse-Rust";
 pub const URL_API_ULTIMA_RELEASE: &str =
-  "https://api.github.com/repos/DuanLeeDom/Synapse/releases/latest";
-pub const URL_REPO: &str = "https://github.com/DuanLeeDom/Synapse";
-pub const URL_RELEASES: &str = "https://github.com/DuanLeeDom/Synapse/releases";
+  "https://api.github.com/repos/DuanLeeDom/Synapse-Rust/releases/latest";
+pub const URL_REPO: &str = "https://github.com/DuanLeeDom/Synapse-Rust";
+pub const URL_RELEASES: &str = "https://github.com/DuanLeeDom/Synapse-Rust/releases";
 pub const URL_EXE_LATEST: &str =
-  "https://github.com/DuanLeeDom/Synapse/releases/latest/download/synapse.exe";
-pub const URL_DOCS: &str = "https://github.com/DuanLeeDom/Synapse#readme";
+  "https://github.com/DuanLeeDom/Synapse-Rust/releases/latest/download/synapse.exe";
+pub const URL_DOCS: &str = "https://github.com/DuanLeeDom/Synapse-Rust#readme";
 
 pub fn normalizar_versao(s: &str) -> String {
   let s = s.trim().trim_start_matches(['v', 'V']);

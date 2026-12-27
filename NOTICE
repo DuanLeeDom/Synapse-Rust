@@ -1,0 +1,15 @@
+Synapse
+Copyright (c) 2026 Duan Lee and the Synapse contributors.
+Synapse was created and started by Duan Lee (https://github.com/DuanLeeDom).
+
+Licensed under the MIT License or the Apache License, Version 2.0, at your option
+(LICENSE-MIT, LICENSE-APACHE).
+
+Third-party material
+
+Figtree font (assets/fonts/Figtree-*.ttf): SIL Open Font License 1.1, see assets/fonts/OFL-Figtree.txt.
+JetBrains Mono font (assets/fonts/JetBrainsMono-Regular.ttf): SIL Open Font License 1.1, see assets/fonts/OFL-JetBrainsMono.txt.
+Rust dependencies keep their own licenses (see Cargo.lock).
+
+External tools such as yt-dlp, FFmpeg and ImageMagick are separate projects under
+their own licenses.
