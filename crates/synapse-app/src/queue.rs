@@ -18,7 +18,7 @@ use synapse_core::download_model::{
   EscolhaFps, EscolhaResolucao, ModoConteudo, ModoQualidadeVideo,
 };
 
-const MAX_PREVIEW_BYTES: u64 = 8 * 1024 * 1024;
+pub(crate) const MAX_PREVIEW_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_FAVICON_BYTES: u64 = 1024 * 1024;
 const MAX_PAGE_BYTES: u64 = 1024 * 1024;
 static NEXT_ASSET_REQUEST_ID: AtomicU64 = AtomicU64::new(0);
@@ -54,7 +54,7 @@ pub struct Item {
   preview_request_id: u64,
 }
 
-enum Preview {
+pub(crate) enum Preview {
   Loading,
   Ready(egui::TextureHandle),
   Unavailable(String),
@@ -110,36 +110,161 @@ impl App {
       self.sucesso.clear();
       return;
     }
-    let mut o = self.download.clone();
+    let url = self.download.url.trim().to_string();
+    let o = self.analise.opcoes_efetivas(&url, &self.download);
     if let Err(e) = o.validar(self.dep_localizada(Dependencia::Ffmpeg)) {
       self.aviso = e;
       self.sucesso.clear();
       return;
     }
-    o.harmonizar();
+    let previa = self.extrair_previa_analise(&url);
+    self.adicionar_item_com_previa(o, previa.0, previa.1, previa.2);
+    self.download.url.clear();
+    self.url_texto.clear();
+    self.analise.limpar();
+    self.analise_debounce = None;
+  }
+
+  fn extrair_previa_analise(
+    &mut self,
+    url: &str,
+  ) -> (Option<(String, String)>, Option<Preview>, Option<Preview>) {
+    let info = self
+      .analise
+      .resultado(url)
+      .and_then(|r| r.meta.as_ref())
+      .map(crate::analise::Metadados::resumo_origem);
+    let miniatura = match self.analise.miniatura.remove(url) {
+      Some(p @ Preview::Ready(_)) => Some(p),
+      _ => None,
+    };
+    let favicon = match self.analise.favicon.remove(url) {
+      Some(p @ Preview::Ready(_)) => Some(p),
+      _ => None,
+    };
+    (info, miniatura, favicon)
+  }
+
+  /// Insere um item já validado/harmonizado na fila, reutilizando metadados e texturas
+  /// já obtidos pela análise prévia para evitar novas chamadas ao `yt-dlp`.
+  pub(crate) fn adicionar_item_com_previa(
+    &mut self,
+    o: DownloadOpcoes,
+    info_inicial: Option<(String, String)>,
+    miniatura_inicial: Option<Preview>,
+    favicon_inicial: Option<Preview>,
+  ) {
     self.aviso.clear();
     self.fila.proximo_id += 1;
     let id = self.fila.proximo_id;
     let url = o.url.clone();
+    let info = Arc::new(OnceLock::new());
+    let ja_tem_info = if let Some(dados) = info_inicial {
+      let _ = info.set(dados);
+      true
+    } else {
+      false
+    };
+    let precisa_miniatura = miniatura_inicial.is_none() || !ja_tem_info;
+    let precisa_favicon = favicon_inicial.is_none();
     self.fila.itens.push(Item {
       id,
       opcoes: o,
       status: Status::Pendente,
-      preview: Preview::Loading,
-      info: Default::default(),
+      preview: miniatura_inicial.unwrap_or(Preview::Loading),
+      info,
       erro: String::new(),
       fase: 0,
       detalhes: false,
-      favicon: Preview::Loading,
+      favicon: favicon_inicial.unwrap_or(Preview::Loading),
       preview_request_id: 0,
     });
-    self.solicitar_preview(
-      id,
-      url,
-      self.dep_caminho(Dependencia::YtDlp),
-      self.cfg.comando_cookies(),
-    );
-    self.download.url.clear();
+    if precisa_miniatura || precisa_favicon {
+      self.solicitar_preview_parcial(
+        id,
+        url,
+        self.dep_caminho(Dependencia::YtDlp),
+        self.cfg.comando_cookies(),
+        precisa_miniatura,
+        precisa_favicon,
+      );
+    }
+  }
+
+  /// Adiciona à fila todos os itens analisados com sucesso, aplicando as configurações
+  /// padrão do formulário, o tipo de mídia detectado e eventuais ajustes individuais.
+  pub fn adicionar_urls_analisadas(&mut self) {
+    if let Err(e) = self.cfg.validar_cookies() {
+      self.aviso = e;
+      self.sucesso.clear();
+      return;
+    }
+    let prontos: Vec<String> = self
+      .analise
+      .resultados
+      .iter()
+      .filter(|r| matches!(r.estado, crate::analise::EstadoAnalise::Pronto))
+      .map(|r| r.url.clone())
+      .collect();
+    let erros = self
+      .analise
+      .resultados
+      .iter()
+      .filter(|r| matches!(r.estado, crate::analise::EstadoAnalise::Erro(_)))
+      .count();
+    let pendentes = self.analise.em_andamento;
+    if prontos.is_empty() {
+      self.aviso = "Nenhuma URL identificada com sucesso para adicionar.".into();
+      return;
+    }
+    let mut adicionados = 0;
+    let mut falhas_validacao = Vec::new();
+    for url in &prontos {
+      let o = self.analise.opcoes_efetivas(url, &self.download);
+      if let Err(e) = o.validar(self.dep_localizada(Dependencia::Ffmpeg)) {
+        falhas_validacao.push(format!("{}: {e}", dominio(url)));
+        continue;
+      }
+      let previa = self.extrair_previa_analise(url);
+      self.adicionar_item_com_previa(o, previa.0, previa.1, previa.2);
+      adicionados += 1;
+    }
+    if !falhas_validacao.is_empty() {
+      self.aviso = falhas_validacao.join(" · ");
+    } else {
+      self.aviso.clear();
+    }
+    self.sucesso = if erros > 0 || pendentes > 0 {
+      let mut detalhes = Vec::new();
+      if erros > 0 {
+        detalhes.push(format!("{erros} com erro"));
+      }
+      if pendentes > 0 {
+        detalhes.push(format!("{pendentes} ainda em análise"));
+      }
+      format!(
+        "{adicionados} item(ns) adicionado(s); {} não incluído(s).",
+        detalhes.join(" e ")
+      )
+    } else {
+      format!("{adicionados} item(ns) adicionado(s) à fila.")
+    };
+    if erros == 0 && pendentes == 0 && falhas_validacao.is_empty() {
+      self.url_texto.clear();
+      self.download.url.clear();
+      self.analise.limpar();
+      self.analise_debounce = None;
+    } else {
+      let mut restantes = Vec::new();
+      for url in prontos {
+        self.analise.remover_url(&url);
+      }
+      for r in &self.analise.resultados {
+        restantes.push(r.url.clone());
+      }
+      self.url_texto = restantes.join("\n");
+      self.download.url = restantes.first().cloned().unwrap_or_default();
+    }
   }
 
   pub fn iniciar_edicao_fila(&mut self, id: u64) {
@@ -154,6 +279,9 @@ impl App {
     }
     self.fila.editando = Some(id);
     self.download = item.opcoes.clone();
+    self.url_texto = self.download.url.clone();
+    self.analise_debounce = None;
+    self.analise.limpar();
     self.pasta_download_text = self.download.pasta.to_string_lossy().into_owned();
     self.aviso.clear();
   }
@@ -162,6 +290,7 @@ impl App {
     self.fila.editando = None;
     if let Some(original) = self.fila.rascunho_original.take() {
       self.download = original;
+      self.url_texto = self.download.url.clone();
       self.pasta_download_text = self.download.pasta.to_string_lossy().into_owned();
     }
   }
@@ -216,33 +345,49 @@ impl App {
     ytdlp: Option<PathBuf>,
     cookies: Vec<String>,
   ) {
+    self.solicitar_preview_parcial(id, url, ytdlp, cookies, true, true);
+  }
+
+  fn solicitar_preview_parcial(
+    &mut self,
+    id: u64,
+    url: String,
+    ytdlp: Option<PathBuf>,
+    cookies: Vec<String>,
+    buscar_miniatura: bool,
+    buscar_favicon: bool,
+  ) {
     let request_id = NEXT_ASSET_REQUEST_ID.fetch_add(1, Ordering::Relaxed);
     if let Some(item) = self.fila.itens.iter_mut().find(|item| item.id == id) {
       item.preview_request_id = request_id;
     }
-    if let Some(ytdlp) = ytdlp {
-      let tx = self.fila.preview_tx.clone();
-      let media_url = url.clone();
-      let info = self
-        .fila
-        .itens
-        .iter()
-        .find(|item| item.id == id)
-        .map(|item| Arc::clone(&item.info))
-        .unwrap_or_default();
-      thread::spawn(move || {
-        let resultado = baixar_preview(ytdlp, &media_url, cookies, &info);
-        let _ = tx.send((id, request_id, Recurso::Miniatura, resultado));
-      });
-    } else if let Some(item) = self.fila.itens.iter_mut().find(|item| item.id == id) {
-      item.preview = Preview::Unavailable("yt-dlp não localizado.".into());
+    if buscar_miniatura {
+      if let Some(ytdlp) = ytdlp {
+        let tx = self.fila.preview_tx.clone();
+        let media_url = url.clone();
+        let info = self
+          .fila
+          .itens
+          .iter()
+          .find(|item| item.id == id)
+          .map(|item| Arc::clone(&item.info))
+          .unwrap_or_default();
+        thread::spawn(move || {
+          let resultado = baixar_preview(ytdlp, &media_url, cookies, &info);
+          let _ = tx.send((id, request_id, Recurso::Miniatura, resultado));
+        });
+      } else if let Some(item) = self.fila.itens.iter_mut().find(|item| item.id == id) {
+        item.preview = Preview::Unavailable("yt-dlp não localizado.".into());
+      }
     }
 
-    let tx = self.fila.preview_tx.clone();
-    thread::spawn(move || {
-      let resultado = baixar_favicon(&url);
-      let _ = tx.send((id, request_id, Recurso::Favicon, resultado));
-    });
+    if buscar_favicon {
+      let tx = self.fila.preview_tx.clone();
+      thread::spawn(move || {
+        let resultado = baixar_favicon(&url);
+        let _ = tx.send((id, request_id, Recurso::Favicon, resultado));
+      });
+    }
   }
 
   pub fn atualizar_previews(&mut self, ctx: &egui::Context) {
@@ -253,20 +398,11 @@ impl App {
       if item.preview_request_id != request_id {
         continue;
       }
-      let preview = match bytes {
-        Ok(bytes) => match image::load_from_memory(&bytes) {
-          Ok(imagem) => {
-            let imagem = imagem.thumbnail(360, 360).to_rgba8();
-            let tamanho = [imagem.width() as usize, imagem.height() as usize];
-            let colorida = egui::ColorImage::from_rgba_unmultiplied(tamanho, imagem.as_raw());
-            Preview::Ready(ctx.load_texture(
-              format!("queue-{recurso:?}-{id}"),
-              colorida,
-              egui::TextureOptions::LINEAR,
-            ))
-          }
-          Err(e) => Preview::Unavailable(format!("Formato de miniatura não suportado: {e}")),
-        },
+      let preview = match bytes.and_then(|bytes| {
+        carregar_textura(ctx, &bytes, format!("queue-{recurso:?}-{id}"))
+          .ok_or_else(|| "Formato de miniatura não suportado".to_string())
+      }) {
+        Ok(textura) => Preview::Ready(textura),
         Err(e) => Preview::Unavailable(e),
       };
       match recurso {
@@ -398,41 +534,57 @@ fn baixar_preview(
   let saida = comando_preview(ytdlp, url, cookies)
     .output()
     .map_err(|e| format!("Não foi possível consultar os dados da prévia: {e}"))?;
-  let metadados: serde_json::Value = match serde_json::from_slice(&saida.stdout) {
-    Ok(metadados) => metadados,
+  let meta = match crate::analise::interpretar_json(&saida.stdout) {
+    Ok(meta) => meta,
     Err(_) if !saida.status.success() => return Err(erro_previa_ytdlp(&saida.stderr)),
-    Err(e) => {
-      return Err(format!(
-        "yt-dlp retornou metadados inválidos para a prévia: {e}"
-      ));
-    }
+    Err(e) => return Err(format!("yt-dlp retornou metadados inválidos para a prévia: {e}")),
   };
-  let _ = info.set(resumo_origem(&metadados));
+  let _ = info.set(meta.resumo_origem());
+  if !saida.status.success() {
+    return Err(erro_previa_ytdlp(&saida.stderr));
+  }
+  baixar_imagem_de_urls(meta.miniaturas.iter().take(6).map(String::as_str), MAX_PREVIEW_BYTES)
+    .ok_or_else(|| "yt-dlp não retornou uma miniatura utilizável para esta mídia.".to_string())
+}
+
+/// Decodifica e registra uma imagem como textura egui (compartilhada pela fila e pela análise).
+pub(crate) fn carregar_textura(
+  ctx: &egui::Context,
+  bytes: &[u8],
+  nome: String,
+) -> Option<egui::TextureHandle> {
+  let imagem = image::load_from_memory(bytes).ok()?.thumbnail(360, 360).to_rgba8();
+  let tamanho = [imagem.width() as usize, imagem.height() as usize];
+  let colorida = egui::ColorImage::from_rgba_unmultiplied(tamanho, imagem.as_raw());
+  Some(ctx.load_texture(nome, colorida, egui::TextureOptions::LINEAR))
+}
+
+/// Baixa a primeira imagem válida de uma lista de URLs (reutilizada pela análise prévia).
+pub(crate) fn baixar_imagem_de_urls<'a>(
+  urls: impl Iterator<Item = &'a str>,
+  limite: u64,
+) -> Option<Vec<u8>> {
   let cliente = reqwest::blocking::Client::builder()
     .timeout(Duration::from_secs(10))
     .build()
-    .map_err(|e| format!("Não foi possível preparar a captura da miniatura: {e}"))?;
-  let mut falha = if saida.status.success() {
-    "yt-dlp não retornou uma miniatura para esta mídia.".to_string()
-  } else {
-    erro_previa_ytdlp(&saida.stderr)
-  };
-  for endereco in urls_miniaturas(&metadados).take(6) {
+    .ok()?;
+  for endereco in urls {
     let bytes = cliente
       .get(endereco)
       .send()
       .and_then(reqwest::blocking::Response::error_for_status)
-      .map_err(|e| e.to_string())
-      .and_then(|r| resposta_limitada(r, MAX_PREVIEW_BYTES).map_err(|e| e.to_string()));
-    match bytes {
-      Ok(bytes) if image::guess_format(&bytes).is_ok() => return Ok(bytes),
-      Ok(_) => falha = "A URL não retornou uma imagem compatível.".into(),
-      Err(e) => falha = format!("Não foi possível buscar a miniatura: {e}"),
+      .ok()
+      .and_then(|r| resposta_limitada(r, limite).ok());
+    if let Some(bytes) = bytes
+      && image::guess_format(&bytes).is_ok()
+    {
+      return Some(bytes);
     }
   }
-  Err(falha)
+  None
 }
 
+#[cfg(test)]
 fn resumo_origem(m: &serde_json::Value) -> (String, String) {
   let numero = |chave: &str| m.get(chave).and_then(serde_json::Value::as_f64);
   let mut partes = Vec::new();
@@ -450,6 +602,7 @@ fn resumo_origem(m: &serde_json::Value) -> (String, String) {
   (titulo.to_string(), partes.join(" · "))
 }
 
+#[cfg(test)]
 fn urls_miniaturas(metadados: &serde_json::Value) -> impl Iterator<Item = &str> {
   let alternativas = metadados
     .get("thumbnails")
@@ -478,6 +631,7 @@ fn erro_previa_ytdlp(stderr: &[u8]) -> String {
   }
 }
 
+#[cfg(test)]
 fn url_miniatura(metadados: &serde_json::Value) -> Option<&str> {
   fn no_item(item: &serde_json::Value) -> Option<&str> {
     item
@@ -518,7 +672,7 @@ fn url_miniatura(metadados: &serde_json::Value) -> Option<&str> {
   })
 }
 
-fn comando_preview(ytdlp: PathBuf, url: &str, cookies: Vec<String>) -> Command {
+pub(crate) fn comando_preview(ytdlp: PathBuf, url: &str, cookies: Vec<String>) -> Command {
   let mut comando = Command::new(ytdlp);
   #[cfg(windows)]
   std::os::windows::process::CommandExt::creation_flags(&mut comando, 0x0800_0000);
@@ -560,7 +714,7 @@ fn cliente_origem(host: String) -> Result<reqwest::blocking::Client, String> {
     .map_err(|e| format!("Não foi possível preparar a busca do ícone: {e}"))
 }
 
-fn resposta_limitada(
+pub(crate) fn resposta_limitada(
   resposta: reqwest::blocking::Response,
   limite: u64,
 ) -> Result<Vec<u8>, String> {
@@ -599,9 +753,7 @@ fn atributo(tag: &str, nome: &str) -> Option<String> {
     while bytes.get(valor).is_some_and(u8::is_ascii_whitespace) {
       valor += 1;
     }
-    let Some(primeiro) = bytes.get(valor).copied() else {
-      return None;
-    };
+    let primeiro = bytes.get(valor).copied()?;
     if primeiro == b'\'' || primeiro == b'"' {
       let inicio_valor = valor + 1;
       let aspas = primeiro as char;
@@ -681,7 +833,7 @@ fn links_de_icone(html: &str, base: &reqwest::Url) -> Vec<reqwest::Url> {
   encontrados
 }
 
-fn baixar_favicon(url: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn baixar_favicon(url: &str) -> Result<Vec<u8>, String> {
   let pagina =
     reqwest::Url::parse(url).map_err(|e| format!("URL inválida para buscar o ícone: {e}"))?;
   if !matches!(pagina.scheme(), "http" | "https") {
@@ -830,13 +982,37 @@ fn etapas(ui: &mut Ui, t: &Tokens, converte: bool, fase: u8, atual: Option<&anda
     let restante = atual
       .restante
       .as_ref()
-      .map_or(String::new(), |restante| format!(" · falta {restante}"));
-    let texto = format!("{:.0}%{restante}", fracao * 100.0);
-    ui.add(
-      egui::ProgressBar::new(fracao)
-        .desired_height(14.0)
-        .text(texto),
-    );
+      .map_or(String::new(), |restante| format!("falta {restante}"));
+    ui.vertical(|ui| {
+      ui.spacing_mut().item_spacing.y = 3.0;
+      ui.horizontal(|ui| {
+        ui.label(
+          egui::RichText::new(format!("{:.0}%", fracao * 100.0))
+            .font(egui::FontId::new(11.0, crate::theme::fam_semibold()))
+            .color(t.ink_strong),
+        );
+        if !restante.is_empty() {
+          ui.label(egui::RichText::new(restante).weak().small());
+        }
+      });
+      let largura = ui.available_width().max(40.0);
+      let (rect, _) = ui.allocate_exact_size(egui::vec2(largura, 12.0), egui::Sense::hover());
+      ui.painter()
+        .rect_filled(rect, egui::CornerRadius::ZERO, t.sunken);
+      ui.painter().rect_stroke(
+        rect,
+        egui::CornerRadius::ZERO,
+        t.hairline(),
+        egui::StrokeKind::Inside,
+      );
+      let frac = fracao.clamp(0.0, 1.0);
+      if frac > 0.0 {
+        let preenchimento =
+          egui::Rect::from_min_size(rect.min, egui::vec2(rect.width() * frac, rect.height()));
+        ui.painter()
+          .rect_filled(preenchimento, egui::CornerRadius::ZERO, t.good);
+      }
+    });
   });
 }
 
@@ -1090,9 +1266,7 @@ pub fn painel(app: &mut App, ui: &mut Ui, t: &Tokens) {
     let mut editar_item = None;
     let mut tentar_previa = None;
     let mut mover_item = None;
-    let total = app.fila.itens.len();
-    for indice in 0..total {
-      let item = &mut app.fila.itens[indice];
+    for (indice, item) in app.fila.itens.iter_mut().enumerate() {
       let id = item.id;
       let (zona, payload) = ui
         .push_id(("fila_item", id), |ui| {

@@ -88,8 +88,8 @@ impl Default for DownloadOpcoes {
       codec_audio: CodecAudio::Original,
       resolucao: EscolhaResolucao::Original,
       indice_res: 5,
-      largura: 0,
-      altura: 0,
+      largura: 1920,
+      altura: 1080,
       fps: EscolhaFps::Original,
       fps_valor: 30,
       qualidade_video: 0,
@@ -238,13 +238,27 @@ impl DownloadOpcoes {
     {
       self.container = container;
     }
+    if self.resolucao == EscolhaResolucao::Personalizada {
+      if !self.pode_escolher_codec_video() {
+        self.resolucao = EscolhaResolucao::Original;
+      } else {
+        // Redimensionar exige recodificação: se o codec ainda é "Original", usa H.264.
+        if self.metodo == MetodoDownload::YtDlpFfmpeg && self.codec_video == CodecVideo::Original {
+          self.codec_video = CodecVideo::H264;
+        }
+        if self.largura < 16 {
+          self.largura = 1920;
+        }
+        if self.altura < 16 {
+          self.altura = 1080;
+        }
+        self.largura = (self.largura.clamp(16, 7680) / 2) * 2;
+        self.altura = (self.altura.clamp(16, 4320) / 2) * 2;
+      }
+    }
     if !matches!(self.resolucao, EscolhaResolucao::Original)
       && !self.pode_escolher_resolucao_personalizada()
       && !self.pode_limitar_altura()
-    {
-      self.resolucao = EscolhaResolucao::Original;
-    }
-    if self.resolucao == EscolhaResolucao::Personalizada && (self.largura < 16 || self.altura < 16)
     {
       self.resolucao = EscolhaResolucao::Original;
     }
@@ -302,9 +316,9 @@ impl DownloadOpcoes {
       return Err("Nome de arquivo inválido.".into());
     }
     if self.resolucao == EscolhaResolucao::Personalizada
-      && (self.largura % 2 != 0 || self.altura % 2 != 0)
+      && (self.largura < 16 || self.altura < 16 || self.largura % 2 != 0 || self.altura % 2 != 0)
     {
-      return Err("Largura e altura personalizadas devem ser pares.".into());
+      return Err("Dimensões personalizadas devem ser pares e pelo menos 16 px.".into());
     }
     if self.exige_ffmpeg() && !ffmpeg_disponivel {
       return Err("FFmpeg não localizado; necessário para o método yt-dlp + FFmpeg.".into());
@@ -749,6 +763,20 @@ mod tests {
     };
     o.harmonizar();
     assert_eq!(o.codec_video, CodecVideo::Original);
+  }
+
+  #[test]
+  fn resolucao_personalizada_permanece_e_ajusta_codec_e_dimensoes() {
+    let mut o = DownloadOpcoes {
+      resolucao: EscolhaResolucao::Personalizada,
+      largura: 1081,
+      altura: 1081,
+      ..Default::default()
+    };
+    o.harmonizar();
+    assert_eq!(o.resolucao, EscolhaResolucao::Personalizada);
+    assert_eq!(o.codec_video, CodecVideo::H264);
+    assert_eq!((o.largura, o.altura), (1080, 1080));
   }
 
   #[test]

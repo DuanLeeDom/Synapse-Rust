@@ -69,12 +69,22 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
       let b = pos2(c.x - s * 0.3, c.y + s * 0.7);
       let topo_a = pos2(c.x + s * 0.45, c.y - s * 0.85);
       let topo_b = pos2(c.x + s * 0.85, c.y - s * 0.45);
-      for linha in [[ponta, a], [a, topo_a], [topo_a, topo_b], [topo_b, b], [b, ponta]] {
+      for linha in [
+        [ponta, a],
+        [a, topo_a],
+        [topo_a, topo_b],
+        [topo_b, b],
+        [b, ponta],
+      ] {
         painter.line_segment(linha, st);
       }
     }
     Icon::ChevronDown | Icon::ChevronUp => {
-      let d = if icon == Icon::ChevronDown { s * 0.35 } else { -s * 0.35 };
+      let d = if icon == Icon::ChevronDown {
+        s * 0.35
+      } else {
+        -s * 0.35
+      };
       painter.line_segment([pos2(c.x - s * 0.7, c.y - d), pos2(c.x, c.y + d)], st);
       painter.line_segment([pos2(c.x, c.y + d), pos2(c.x + s * 0.7, c.y - d)], st);
     }
@@ -879,7 +889,7 @@ pub fn progress_bar(ui: &mut Ui, t: &Tokens, value: f32, height: f32) {
   if frac > 0.0 {
     let fill_rect = Rect::from_min_size(rect.min, vec2(rect.width() * frac, rect.height()));
     ui.painter()
-      .rect_filled(fill_rect, CornerRadius::ZERO, t.accent);
+      .rect_filled(fill_rect, CornerRadius::ZERO, t.good);
   }
 }
 

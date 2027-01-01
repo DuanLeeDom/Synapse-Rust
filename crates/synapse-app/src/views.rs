@@ -377,6 +377,619 @@ fn page_header(ui: &mut Ui, t: &Tokens, title: &str, subtitle: &str, right: impl
   ui.add_space(14.0);
 }
 
+/// Presets de dimensões comuns para vídeo, redes sociais e cinema.
+const PRESETS_DIMENSOES: [(&str, i32, i32); 10] = [
+  ("1920 × 1080 · Full HD (16:9)", 1920, 1080),
+  ("1280 × 720 · HD (16:9)", 1280, 720),
+  ("3840 × 2160 · 4K (16:9)", 3840, 2160),
+  ("1080 × 1080 · Quadrado (1:1)", 1080, 1080),
+  ("1080 × 1350 · Instagram (4:5)", 1080, 1350),
+  ("1080 × 1920 · Vertical (9:16)", 1080, 1920),
+  ("720 × 1280 · Vertical HD (9:16)", 720, 1280),
+  ("2560 × 1080 · Ultrawide (21:9)", 2560, 1080),
+  ("1600 × 900 · HD+ (16:9)", 1600, 900),
+  ("1080 × 608 · Social (16:9)", 1080, 608),
+];
+
+const PROPORCOES_CONHECIDAS: [(f32, &str, &str); 10] = [
+  (1.0, "1:1", "Quadrado"),
+  (16.0 / 9.0, "16:9", "Widescreen"),
+  (9.0 / 16.0, "9:16", "Vertical"),
+  (4.0 / 3.0, "4:3", "Clássico"),
+  (3.0 / 4.0, "3:4", "Retrato"),
+  (4.0 / 5.0, "4:5", "Retrato social"),
+  (21.0 / 9.0, "21:9", "Ultrawide"),
+  (3.0 / 2.0, "3:2", "Fotografia"),
+  (2.0 / 3.0, "2:3", "Retrato fotográfico"),
+  (2.0 / 1.0, "2:1", "Cinema"),
+];
+
+fn mdc(mut a: u32, mut b: u32) -> u32 {
+  while b != 0 {
+    (a, b) = (b, a % b);
+  }
+  a.max(1)
+}
+
+/// Identifica a proporção por aproximação (tolerância de 2%) ou reduz por MDC.
+fn identificar_proporcao(largura: i32, altura: i32) -> (String, &'static str) {
+  if largura <= 0 || altura <= 0 {
+    return ("—".into(), "Indefinida");
+  }
+  let r = largura as f32 / altura as f32;
+  if let Some((_, prop, nome)) = PROPORCOES_CONHECIDAS
+    .iter()
+    .find(|(alvo, _, _)| (r - alvo).abs() / alvo < 0.02)
+  {
+    return ((*prop).into(), *nome);
+  }
+  let div = mdc(largura.unsigned_abs(), altura.unsigned_abs());
+  (
+    format!(
+      "{}:{}",
+      largura.unsigned_abs() / div,
+      altura.unsigned_abs() / div
+    ),
+    "Personalizada",
+  )
+}
+
+/// Desenha uma miniatura proporcional usando a cor de destaque do tema atual.
+fn previa_dimensoes(ui: &mut Ui, t: &Tokens, largura: i32, altura: i32) {
+  let (caixa, _) = ui.allocate_exact_size(vec2(96.0, 64.0), egui::Sense::hover());
+  ui.painter()
+    .rect_filled(caixa, CornerRadius::ZERO, t.sunken);
+  ui.painter().rect_stroke(
+    caixa,
+    CornerRadius::ZERO,
+    Stroke::new(1.0_f32, t.line),
+    StrokeKind::Inside,
+  );
+  if largura > 0 && altura > 0 {
+    let escala =
+      ((caixa.width() - 12.0) / largura as f32).min((caixa.height() - 12.0) / altura as f32);
+    let tam = vec2(
+      (largura as f32 * escala).max(4.0),
+      (altura as f32 * escala).max(4.0),
+    );
+    let ret = egui::Rect::from_center_size(caixa.center(), tam);
+    ui.painter()
+      .rect_filled(ret, CornerRadius::ZERO, theme::tint(t.accent, 0.28));
+    ui.painter().rect_stroke(
+      ret,
+      CornerRadius::ZERO,
+      Stroke::new(1.5_f32, t.accent),
+      StrokeKind::Inside,
+    );
+  }
+}
+
+/// Renderiza o favicon do site (ou spinner enquanto carrega).
+fn icone_site_analise(
+  ui: &mut Ui,
+  t: &Tokens,
+  favicon: Option<&crate::queue::Preview>,
+  tamanho: f32,
+) {
+  match favicon {
+    Some(crate::queue::Preview::Ready(textura)) => {
+      let original = textura.size_vec2();
+      let escala = (tamanho / original.x).min(tamanho / original.y);
+      ui.add(egui::Image::new((textura.id(), original * escala)));
+    }
+    Some(crate::queue::Preview::Loading) => {
+      let (caixa, _) = ui.allocate_exact_size(vec2(tamanho, tamanho), Sense::hover());
+      ui.scope_builder(
+        egui::UiBuilder::new()
+          .max_rect(caixa)
+          .layout(egui::Layout::centered_and_justified(
+            egui::Direction::LeftToRight,
+          )),
+        |ui| {
+          ui.spinner();
+        },
+      );
+    }
+    Some(crate::queue::Preview::Unavailable(_)) | None => {
+      let (caixa, _) = ui.allocate_exact_size(vec2(tamanho, tamanho), Sense::hover());
+      ui.painter()
+        .circle_stroke(caixa.center(), tamanho * 0.36, Stroke::new(1.0_f32, t.faint));
+    }
+  }
+}
+
+/// Rótulo amigável combinando domínio e serviço identificado pelo yt-dlp (quando distinto).
+fn rotulo_origem(site: &str, meta: Option<&crate::analise::Metadados>) -> String {
+  let Some(servico) = meta.and_then(|m| m.extractor.as_deref()) else {
+    return site.to_string();
+  };
+  let s_low = servico.to_ascii_lowercase();
+  if site.to_ascii_lowercase().contains(&s_low) || s_low == "generic" {
+    site.to_string()
+  } else {
+    format!("{servico} · {site}")
+  }
+}
+
+/// Capa/miniatura da análise prévia, usando o mesmo enum `Preview` da fila.
+fn miniatura_analise(
+  ui: &mut Ui,
+  t: &Tokens,
+  preview: Option<&crate::queue::Preview>,
+  tamanho: egui::Vec2,
+  em_andamento: bool,
+  texto_vazio: &str,
+) {
+  let (caixa, _) = ui.allocate_exact_size(tamanho, Sense::hover());
+  ui.painter()
+    .rect_filled(caixa, CornerRadius::ZERO, t.control);
+  ui.painter().rect_stroke(
+    caixa,
+    CornerRadius::ZERO,
+    Stroke::new(1.0_f32, t.line),
+    StrokeKind::Inside,
+  );
+  ui.scope_builder(
+    egui::UiBuilder::new()
+      .max_rect(caixa)
+      .layout(egui::Layout::centered_and_justified(
+        egui::Direction::LeftToRight,
+      )),
+    |ui| match preview {
+      Some(crate::queue::Preview::Loading) => {
+        if texto_vazio.is_empty() {
+          ui.spinner();
+        } else {
+          ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(
+              egui::RichText::new("Carregando capa…")
+                .font(FontId::new(11.0, fam_medium()))
+                .color(t.muted),
+            );
+          });
+        }
+      }
+      Some(crate::queue::Preview::Ready(textura)) => {
+        let original = textura.size_vec2();
+        let escala = (tamanho.x / original.x).min(tamanho.y / original.y);
+        ui.add(egui::Image::new((textura.id(), original * escala)));
+      }
+      Some(crate::queue::Preview::Unavailable(_)) => {
+        ui.label(
+          egui::RichText::new(if texto_vazio.is_empty() {
+            "—"
+          } else {
+            texto_vazio
+          })
+          .font(FontId::new(11.0, FontFamily::Proportional))
+          .color(t.faint),
+        );
+      }
+      None if em_andamento => {
+        if texto_vazio.is_empty() {
+          ui.spinner();
+        } else {
+          ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(
+              egui::RichText::new("Identificando mídia e capa…")
+                .font(FontId::new(11.0, fam_medium()))
+                .color(t.muted),
+            );
+          });
+        }
+      }
+      None => {
+        ui.label(
+          egui::RichText::new(if texto_vazio.is_empty() {
+            "—"
+          } else {
+            texto_vazio
+          })
+          .font(FontId::new(11.0, FontFamily::Proportional))
+          .color(t.faint),
+        );
+      }
+    },
+  );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_item_analise(
+  ui: &mut Ui,
+  t: &Tokens,
+  r: &crate::analise::Resultado,
+  miniatura: Option<&crate::queue::Preview>,
+  favicon: Option<&crate::queue::Preview>,
+  padrao: &synapse_core::download_model::DownloadOpcoes,
+  analise_efetiva: &synapse_core::download_model::DownloadOpcoes,
+  nome_saida: &str,
+  expandido: bool,
+  ajuste: Option<&crate::analise::AjusteItem>,
+  compacto: bool,
+  acao_remover: &mut Option<String>,
+  acao_reanalisar: &mut Option<String>,
+  acao_toggle_detalhes: &mut Option<String>,
+  acao_ajuste: &mut Option<(String, crate::analise::AjusteItem)>,
+  acao_limpar_ajuste: &mut Option<String>,
+) {
+  let em_curso = matches!(
+    r.estado,
+    crate::analise::EstadoAnalise::Pendente | crate::analise::EstadoAnalise::Analisando
+  );
+  let tem_override = ajuste.is_some_and(crate::analise::AjusteItem::tem_override);
+  let audio_auto = !tem_override
+    && r
+      .meta
+      .as_ref()
+      .is_some_and(|m| m.tipo() == crate::analise::TipoMidia::Audio);
+  let origem_texto = rotulo_origem(&r.site, r.meta.as_ref());
+
+  let frame_fill = if matches!(r.estado, crate::analise::EstadoAnalise::Erro(_)) {
+    theme::tint(t.bad, if t.dark { 0.08 } else { 0.05 })
+  } else {
+    t.sunken
+  };
+  let frame_stroke = if matches!(r.estado, crate::analise::EstadoAnalise::Erro(_)) {
+    Stroke::new(1.0_f32, theme::tint(t.bad, 0.35))
+  } else {
+    t.hairline()
+  };
+
+  let render_selo_estado = |ui: &mut Ui| match &r.estado {
+    crate::analise::EstadoAnalise::Analisando => {
+      ui.spinner();
+      widgets::status_pill(ui, t, "IDENTIFICANDO", Tone::Warn);
+    }
+    crate::analise::EstadoAnalise::Pendente => {
+      widgets::status_pill(ui, t, "AGUARDANDO", Tone::Neutral);
+    }
+    crate::analise::EstadoAnalise::Erro(_) => {
+      widgets::status_pill(ui, t, "ERRO", Tone::Bad);
+    }
+    crate::analise::EstadoAnalise::Pronto => {
+      if let Some(meta) = &r.meta {
+        let tom = match meta.tipo() {
+          crate::analise::TipoMidia::Audio => Tone::Good,
+          crate::analise::TipoMidia::Playlist => Tone::Warn,
+          _ => Tone::Accent,
+        };
+        widgets::status_pill(ui, t, meta.tipo().rotulo(), tom);
+      }
+      if tem_override {
+        widgets::status_pill(ui, t, "AJUSTADO", Tone::Accent);
+      }
+    }
+  };
+
+  let render_corpo_texto = |ui: &mut Ui| {
+    let titulo = r
+      .meta
+      .as_ref()
+      .and_then(|m| m.titulo.as_deref())
+      .unwrap_or(&r.url);
+    ui.add(
+      egui::Label::new(
+        egui::RichText::new(titulo)
+          .font(FontId::new(
+            if compacto { 12.0 } else { 13.5 },
+            if compacto { fam_semibold() } else { fam_bold() },
+          ))
+          .color(t.ink_strong),
+      )
+      .wrap_mode(if compacto {
+        egui::TextWrapMode::Truncate
+      } else {
+        egui::TextWrapMode::Wrap
+      }),
+    );
+
+    match &r.estado {
+      crate::analise::EstadoAnalise::Erro(msg) => {
+        ui.add(
+          egui::Label::new(
+            egui::RichText::new(msg.as_str())
+              .font(FontId::new(11.5, FontFamily::Proportional))
+              .color(t.bad),
+          )
+          .wrap(),
+        );
+      }
+      crate::analise::EstadoAnalise::Pronto => {
+        if let Some(meta) = &r.meta {
+          let info = meta.formato_info();
+          if !info.is_empty() {
+            ui.add(
+              egui::Label::new(
+                egui::RichText::new(info)
+                  .font(FontId::new(11.0, FontFamily::Proportional))
+                  .color(t.muted),
+              )
+              .truncate(),
+            );
+          }
+          let orig = crate::analise::nome_original(meta).unwrap_or_else(|| "—".into());
+          ui.add(
+            egui::Label::new(
+              egui::RichText::new(format!("Origem: {orig}"))
+                .font(FontId::new(10.5, FontFamily::Monospace))
+                .color(t.faint),
+            )
+            .truncate(),
+          );
+          ui.add(
+            egui::Label::new(
+              egui::RichText::new(format!("Saída:  {nome_saida}"))
+                .font(FontId::new(10.5, FontFamily::Monospace))
+                .color(t.accent_ink),
+            )
+            .truncate(),
+          );
+          if audio_auto {
+            ui.label(
+              egui::RichText::new("Áudio detectado — será adicionado como somente áudio.")
+                .font(FontId::new(10.5, FontFamily::Proportional))
+                .color(t.good),
+            );
+          }
+        }
+      }
+      _ => {
+        ui.add(
+          egui::Label::new(
+            egui::RichText::new("Consultando título, capa e metadados via yt-dlp…")
+              .font(FontId::new(11.0, FontFamily::Proportional))
+              .color(t.faint),
+          )
+          .truncate(),
+        );
+      }
+    }
+  };
+
+  egui::Frame::new()
+    .fill(frame_fill)
+    .stroke(frame_stroke)
+    .corner_radius(CornerRadius::ZERO)
+    .inner_margin(egui::Margin::same(if compacto { 8 } else { 10 }))
+    .show(ui, |ui| {
+      ui.set_width(ui.available_width());
+
+      if !compacto {
+        // Modo individual: capa em destaque em largura total + barra de origem com favicon
+        let capa_w = ui.available_width().max(180.0);
+        let capa_h = (capa_w * 9.0 / 16.0).clamp(112.0, 180.0);
+        miniatura_analise(
+          ui,
+          t,
+          miniatura,
+          vec2(capa_w, capa_h),
+          em_curso,
+          "Sem capa disponível",
+        );
+        ui.add_space(8.0);
+
+        ui.horizontal(|ui| {
+          ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let (seta, dica) = if expandido {
+              (Icon::ChevronUp, "Ocultar detalhes e ajustes")
+            } else {
+              (Icon::ChevronDown, "Ver detalhes e ajustar item")
+            };
+            if widgets::icon_button(ui, t, seta, expandido, 22.0, dica).clicked() {
+              *acao_toggle_detalhes = Some(r.url.clone());
+            }
+            if matches!(r.estado, crate::analise::EstadoAnalise::Erro(_))
+              && widgets::icon_button(ui, t, Icon::Refresh, false, 22.0, "Tentar novamente")
+                .clicked()
+            {
+              *acao_reanalisar = Some(r.url.clone());
+            }
+
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+              ui.spacing_mut().item_spacing.x = 6.0;
+              icone_site_analise(ui, t, favicon, 16.0);
+              ui.add(
+                egui::Label::new(
+                  egui::RichText::new(&origem_texto)
+                    .font(FontId::new(11.5, fam_semibold()))
+                    .color(t.ink),
+                )
+                .truncate(),
+              );
+              render_selo_estado(ui);
+            });
+          });
+        });
+
+        ui.add_space(4.0);
+        ui.vertical(|ui| {
+          ui.spacing_mut().item_spacing.y = 3.0;
+          render_corpo_texto(ui);
+        });
+      } else {
+        // Modo em lote: miniatura lateral compacta + favicon sempre visível ao lado do site
+        ui.horizontal_top(|ui| {
+          ui.spacing_mut().item_spacing.x = 10.0;
+          miniatura_analise(ui, t, miniatura, vec2(84.0, 47.0), em_curso, "");
+
+          ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 3.0;
+            ui.horizontal(|ui| {
+              ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                if widgets::icon_button(ui, t, Icon::Close, false, 22.0, "Remover URL da análise")
+                  .clicked()
+                {
+                  *acao_remover = Some(r.url.clone());
+                }
+                let (seta, dica) = if expandido {
+                  (Icon::ChevronUp, "Ocultar detalhes e ajustes")
+                } else {
+                  (Icon::ChevronDown, "Ver detalhes e ajustar item")
+                };
+                if widgets::icon_button(ui, t, seta, expandido, 22.0, dica).clicked() {
+                  *acao_toggle_detalhes = Some(r.url.clone());
+                }
+                if matches!(r.estado, crate::analise::EstadoAnalise::Erro(_))
+                  && widgets::icon_button(ui, t, Icon::Refresh, false, 22.0, "Tentar novamente")
+                    .clicked()
+                {
+                  *acao_reanalisar = Some(r.url.clone());
+                }
+
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                  ui.spacing_mut().item_spacing.x = 6.0;
+                  render_selo_estado(ui);
+                  icone_site_analise(ui, t, favicon, 14.0);
+                  ui.add(
+                    egui::Label::new(
+                      egui::RichText::new(&origem_texto)
+                        .font(FontId::new(11.0, fam_medium()))
+                        .color(t.muted),
+                    )
+                    .truncate(),
+                  );
+                });
+              });
+            });
+            render_corpo_texto(ui);
+          });
+        });
+      }
+
+      if expandido {
+        ui.add_space(6.0);
+        widgets::divider(ui, t);
+        ui.add_space(6.0);
+
+        egui::Grid::new(("analise_detalhes", &r.url))
+          .num_columns(2)
+          .spacing([14.0, 3.0])
+          .show(ui, |ui| {
+            let mut campo = |nome: &str, valor: String| {
+              ui.label(
+                egui::RichText::new(nome)
+                  .font(FontId::new(11.0, fam_medium()))
+                  .color(t.faint),
+              );
+              ui.add(
+                egui::Label::new(
+                  egui::RichText::new(valor)
+                    .font(FontId::new(11.0, FontFamily::Proportional))
+                    .color(t.ink),
+                )
+                .wrap(),
+              );
+              ui.end_row();
+            };
+            if let Some(meta) = &r.meta {
+              if let Some(serv) = &meta.extractor {
+                campo("Serviço", serv.clone());
+              }
+              if let Some(up) = &meta.uploader {
+                campo("Autor / Canal", up.clone());
+              }
+              let codecs = match (&meta.vcodec, &meta.acodec) {
+                (Some(v), Some(a)) => format!("{v} / {a}"),
+                (Some(v), None) => v.clone(),
+                (None, Some(a)) => format!("{a} (áudio)"),
+                (None, None) => "Não informado".into(),
+              };
+              campo("Codecs origem", codecs);
+              if let Some(av) = &meta.availability {
+                campo("Disponibilidade", av.clone());
+              }
+              if let Some(id) = &meta.id {
+                campo("ID", id.clone());
+              }
+              campo(
+                "Processamento",
+                format!(
+                  "{} · {}",
+                  if analise_efetiva.modo_conteudo == ModoConteudo::Audio {
+                    "Somente áudio"
+                  } else {
+                    "Vídeo + áudio"
+                  },
+                  catalog::container(analise_efetiva.container).rotulo
+                ),
+              );
+            }
+            if let Some(detalhe) = &r.detalhe_erro {
+              campo("Detalhe yt-dlp", detalhe.clone());
+            }
+          });
+
+        if matches!(r.estado, crate::analise::EstadoAnalise::Pronto) {
+          ui.add_space(6.0);
+          widgets::hud_label(ui, t, "Ajuste individual");
+          ui.add_space(3.0);
+          let mut atual = ajuste.cloned().unwrap_or_default();
+          let antes = atual.clone();
+          let mut modo_sel = match atual.modo_conteudo {
+            None => 0_u8,
+            Some(ModoConteudo::Video) => 1_u8,
+            Some(ModoConteudo::Audio) => 2_u8,
+          };
+          ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let opcoes_modo = [(0_u8, "Padrão"), (1_u8, "Vídeo"), (2_u8, "Áudio")];
+            for (val, rotulo) in opcoes_modo {
+              if ui.selectable_label(modo_sel == val, rotulo).clicked() {
+                modo_sel = val;
+              }
+            }
+            atual.modo_conteudo = match modo_sel {
+              1 => Some(ModoConteudo::Video),
+              2 => Some(ModoConteudo::Audio),
+              _ => None,
+            };
+
+            let mut base_cont = padrao.clone();
+            if let Some(m) = atual.modo_conteudo {
+              base_cont.modo_conteudo = m;
+            } else if audio_auto {
+              base_cont.modo_conteudo = ModoConteudo::Audio;
+            }
+            base_cont.harmonizar();
+            let containers = base_cont.containers_disponiveis();
+            let mut cont_sel: Option<Container> = atual.container;
+            let texto_cont = match cont_sel {
+              None => "Container padrão".to_string(),
+              Some(c) => catalog::container(c).rotulo.to_string(),
+            };
+            egui::ComboBox::from_id_salt(("analise_cont_override", &r.url))
+              .selected_text(texto_cont)
+              .width(132.0)
+              .show_ui(ui, |ui| {
+                ui.selectable_value(&mut cont_sel, None, "Container padrão");
+                for c in containers {
+                  ui.selectable_value(&mut cont_sel, Some(c), catalog::container(c).rotulo);
+                }
+              });
+            atual.container = cont_sel;
+
+            if tem_override
+              && widgets::action_button(ui, t, "Restaurar", ButtonStyle::Subtle, 68.0, 22.0)
+                .clicked()
+            {
+              *acao_limpar_ajuste = Some(r.url.clone());
+            }
+          });
+          if atual != antes {
+            *acao_ajuste = Some((r.url.clone(), atual));
+          }
+        }
+
+        ui.add_space(4.0);
+        ui.hyperlink_to("Abrir link original", &r.url);
+      }
+    });
+}
+
 fn view_download(app: &mut App, ui: &mut Ui, t: &Tokens) {
   let pasta_abrir = app.download.pasta.clone();
   page_header(
@@ -404,21 +1017,80 @@ fn view_download(app: &mut App, ui: &mut Ui, t: &Tokens) {
       widgets::card_title(ui, t, "Fonte e destino", None);
       ui.add_space(10.0);
 
-      widgets::hud_label(ui, t, "URL da mídia");
+      let entrada_urls = crate::analise::analisar_entrada(&app.url_texto);
+      let n_urls = entrada_urls.validas.len();
+      widgets::hud_label(
+        ui,
+        t,
+        if n_urls > 1 {
+          "URLs da mídia (uma por linha)"
+        } else {
+          "URL da mídia"
+        },
+      );
       ui.add_space(3.0);
       ui.horizontal(|ui| {
         let btn_w = 56.0;
         let edit_w = (ui.available_width() - btn_w - 8.0).max(160.0);
-        ui.add_sized(
-          [edit_w, 32.0],
-          egui::TextEdit::singleline(&mut app.download.url)
-            .hint_text("https://youtube.com/watch?v=... ou link de vídeo/áudio")
+        let resposta = ui.add_sized(
+          [edit_w, 72.0],
+          egui::TextEdit::multiline(&mut app.url_texto)
+            .hint_text("Cole uma ou várias URLs, uma por linha:\nhttps://youtube.com/watch?v=...")
             .margin(egui::Margin::symmetric(10, 7)),
         );
-        if widgets::action_button(ui, t, "Limpar", ButtonStyle::Secondary, btn_w, 32.0).clicked() {
+        if resposta.changed() {
+          let urls = crate::analise::dividir_urls(&app.url_texto);
+          app.download.url = urls.first().cloned().unwrap_or_default();
+          app.analise_debounce = Some(std::time::Instant::now());
+        }
+        if widgets::action_button(ui, t, "Limpar", ButtonStyle::Secondary, btn_w, 72.0).clicked() {
+          app.url_texto.clear();
           app.download.url.clear();
+          app.analise.limpar();
+          app.analise_debounce = None;
         }
       });
+      if n_urls > 1 || entrada_urls.duplicatas > 0 || !entrada_urls.invalidas.is_empty() {
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+          ui.spacing_mut().item_spacing.x = 10.0;
+          if n_urls > 1 {
+            ui.label(
+              egui::RichText::new(format!("{n_urls} URLs válidas identificadas"))
+                .font(FontId::new(11.0, fam_medium()))
+                .color(t.accent_ink),
+            );
+          }
+          if entrada_urls.duplicatas > 0 {
+            ui.label(
+              egui::RichText::new(format!(
+                "{} duplicata(s) ignorada(s)",
+                entrada_urls.duplicatas
+              ))
+              .font(FontId::new(11.0, FontFamily::Proportional))
+              .color(t.muted),
+            );
+          }
+          if !entrada_urls.invalidas.is_empty() {
+            let exemplo = entrada_urls
+              .invalidas
+              .iter()
+              .take(5)
+              .cloned()
+              .collect::<Vec<_>>()
+              .join("\n");
+            ui.label(
+              egui::RichText::new(format!(
+                "{} entrada(s) inválida(s) ignorada(s) (use http:// ou https://)",
+                entrada_urls.invalidas.len()
+              ))
+              .font(FontId::new(11.0, fam_medium()))
+              .color(t.warn),
+            )
+            .on_hover_text(exemplo);
+          }
+        });
+      }
 
       ui.add_space(10.0);
       widgets::hud_label(ui, t, "Pasta de destino");
@@ -703,6 +1375,78 @@ fn view_download(app: &mut App, ui: &mut Ui, t: &Tokens) {
             &opcoes,
           );
         }
+
+        if app.download.resolucao == EscolhaResolucao::Personalizada {
+          ui.add_space(8.0);
+          ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            let preset_atual = PRESETS_DIMENSOES
+              .iter()
+              .position(|(_, w, h)| *w == app.download.largura && *h == app.download.altura)
+              .unwrap_or(0);
+            let mut selecionado = preset_atual;
+            let itens: Vec<(usize, String)> = PRESETS_DIMENSOES
+              .iter()
+              .enumerate()
+              .map(|(i, (rotulo, _, _))| (i, (*rotulo).to_string()))
+              .collect();
+            ui.allocate_ui(vec2(236.0, 52.0), |ui| {
+              widgets::combo_field(
+                ui,
+                t,
+                "dl_preset_dim",
+                "Preset de dimensão",
+                &mut selecionado,
+                &itens,
+              );
+            });
+            if selecionado != preset_atual {
+              let (_, w, h) = PRESETS_DIMENSOES[selecionado];
+              app.download.largura = w;
+              app.download.altura = h;
+            }
+
+            widgets::hud_label(ui, t, "Prévia da proporção");
+            ui.horizontal(|ui| {
+              previa_dimensoes(ui, t, app.download.largura, app.download.altura);
+              ui.add_space(8.0);
+              let (prop, nome) = identificar_proporcao(app.download.largura, app.download.altura);
+              ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.label(
+                  egui::RichText::new(format!(
+                    "{} × {}",
+                    app.download.largura, app.download.altura
+                  ))
+                  .font(FontId::new(13.0, fam_semibold()))
+                  .color(t.ink_strong),
+                );
+                ui.label(
+                  egui::RichText::new(format!("{prop} · {nome}"))
+                    .font(FontId::new(11.5, fam_medium()))
+                    .color(t.accent),
+                );
+                ui.label(
+                  egui::RichText::new("Dimensões pares a partir de 16 px; requer recodificação.")
+                    .font(FontId::new(10.5, FontFamily::Proportional))
+                    .color(t.faint),
+                );
+              });
+            });
+          });
+        } else if app.download.resolucao == EscolhaResolucao::Predefinida {
+          ui.add_space(6.0);
+          let altura = catalog::resolucao(app.download.indice_res).altura;
+          ui.horizontal(|ui| {
+            previa_dimensoes(ui, t, 1920, altura);
+            ui.add_space(8.0);
+            ui.label(
+              egui::RichText::new(format!("≈ 16:9 · até {altura}p"))
+                .font(FontId::new(11.5, fam_medium()))
+                .color(t.muted),
+            );
+          });
+        }
       }
     });
 
@@ -787,12 +1531,33 @@ fn view_download(app: &mut App, ui: &mut Ui, t: &Tokens) {
   };
 
   let draw_right = |ui: &mut Ui, app: &mut App| {
+    let urls = crate::analise::dividir_urls(&app.url_texto);
+    let modo_lote = urls.len() > 1 && app.fila.editando.is_none();
+    let qtd_prontos = app
+      .analise
+      .resultados
+      .iter()
+      .filter(|r| matches!(r.estado, crate::analise::EstadoAnalise::Pronto))
+      .count();
+    let qtd_erros = app
+      .analise
+      .resultados
+      .iter()
+      .filter(|r| matches!(r.estado, crate::analise::EstadoAnalise::Erro(_)))
+      .count();
+
     widgets::card(ui, t, |ui| {
       ui.horizontal(|ui| {
         widgets::card_title(ui, t, "Resumo da saída", None);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
           if app.estado.ocupado {
             widgets::status_pill(ui, t, "EXECUTANDO", Tone::Accent);
+          } else if app.analise.pendentes() {
+            widgets::status_pill(ui, t, "ANALISANDO", Tone::Warn);
+          } else if !app.analise.resultados.is_empty() && qtd_erros > 0 && qtd_prontos == 0 {
+            widgets::status_pill(ui, t, "ERRO", Tone::Bad);
+          } else if qtd_erros > 0 {
+            widgets::status_pill(ui, t, "PARCIAL", Tone::Warn);
           } else {
             widgets::status_pill(ui, t, "PRONTO", Tone::Good);
           }
@@ -800,49 +1565,249 @@ fn view_download(app: &mut App, ui: &mut Ui, t: &Tokens) {
       });
       ui.add_space(12.0);
 
-      let metodo_str = match app.download.metodo {
+      // Prévia das mídias identificadas antes de entrar na fila
+      let mut acao_remover = None;
+      let mut acao_reanalisar = None;
+      let mut acao_reanalisar_todas = false;
+      let mut acao_toggle_detalhes = None;
+      let mut acao_ajuste = None;
+      let mut acao_limpar_ajuste = None;
+
+      if app.analise.resultados.is_empty() && !urls.is_empty() && app.fila.editando.is_none() {
+        widgets::hud_label(ui, t, "Prévia da mídia");
+        ui.add_space(6.0);
+        egui::Frame::new()
+          .fill(t.sunken)
+          .stroke(t.hairline())
+          .corner_radius(CornerRadius::ZERO)
+          .inner_margin(egui::Margin::same(10))
+          .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+              ui.spinner();
+              let texto = if urls.len() > 1 {
+                format!("Preparando análise de {} URLs…", urls.len())
+              } else {
+                format!("Preparando análise de {}…", crate::queue::dominio(&urls[0]))
+              };
+              ui.label(
+                egui::RichText::new(texto)
+                  .font(FontId::new(11.5, fam_medium()))
+                  .color(t.muted),
+              );
+            });
+          });
+        ui.add_space(12.0);
+        widgets::divider(ui, t);
+        ui.add_space(10.0);
+      } else if !app.analise.resultados.is_empty() && app.fila.editando.is_none() {
+        let total = app.analise.resultados.len();
+        ui.horizontal(|ui| {
+          widgets::hud_label(
+            ui,
+            t,
+            &if total == 1 {
+              "Prévia da mídia".to_string()
+            } else {
+              format!("Itens identificados ({total})")
+            },
+          );
+          ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if widgets::icon_button(
+              ui,
+              t,
+              Icon::Refresh,
+              false,
+              22.0,
+              "Reanalisar URLs (ignorar cache)",
+            )
+            .clicked()
+            {
+              acao_reanalisar_todas = true;
+            }
+          });
+        });
+        ui.add_space(6.0);
+
+        if total == 1 {
+          let r = &app.analise.resultados[0];
+          let efetiva = app.analise.opcoes_efetivas(&r.url, &app.download);
+          let nome_saida = app.analise.nome_saida(&r.url, &app.download);
+          let expandido = app.analise.expandidos.contains(&r.url);
+          let ajuste = app.analise.ajustes.get(&r.url);
+          render_item_analise(
+            ui,
+            t,
+            r,
+            app.analise.miniatura.get(&r.url),
+            app.analise.favicon.get(&r.url),
+            &app.download,
+            &efetiva,
+            &nome_saida,
+            expandido,
+            ajuste,
+            false,
+            &mut acao_remover,
+            &mut acao_reanalisar,
+            &mut acao_toggle_detalhes,
+            &mut acao_ajuste,
+            &mut acao_limpar_ajuste,
+          );
+        } else {
+          egui::ScrollArea::vertical()
+            .id_salt("analise_preview_scroll")
+            .max_height(320.0)
+            .show(ui, |ui| {
+              ui.spacing_mut().item_spacing.y = 6.0;
+              for r in &app.analise.resultados {
+                let efetiva = app.analise.opcoes_efetivas(&r.url, &app.download);
+                let nome_saida = app.analise.nome_saida(&r.url, &app.download);
+                let expandido = app.analise.expandidos.contains(&r.url);
+                let ajuste = app.analise.ajustes.get(&r.url);
+                render_item_analise(
+                  ui,
+                  t,
+                  r,
+                  app.analise.miniatura.get(&r.url),
+                  app.analise.favicon.get(&r.url),
+                  &app.download,
+                  &efetiva,
+                  &nome_saida,
+                  expandido,
+                  ajuste,
+                  true,
+                  &mut acao_remover,
+                  &mut acao_reanalisar,
+                  &mut acao_toggle_detalhes,
+                  &mut acao_ajuste,
+                  &mut acao_limpar_ajuste,
+                );
+              }
+            });
+          ui.add_space(6.0);
+          ui.label(
+            egui::RichText::new(format!(
+              "{qtd_prontos} pronto(s) · {} em análise · {qtd_erros} erro(s)",
+              app.analise.em_andamento
+            ))
+            .font(FontId::new(11.0, fam_medium()))
+            .color(t.muted),
+          );
+        }
+        ui.add_space(12.0);
+        widgets::divider(ui, t);
+        ui.add_space(10.0);
+      }
+
+      if acao_reanalisar_todas {
+        app.analise.reanalisar_todas(
+          &urls,
+          app.dep_caminho(Dependencia::YtDlp).as_deref(),
+          &app.cfg.comando_cookies(),
+        );
+      }
+      if let Some(url) = acao_reanalisar {
+        app.analise.reanalisar_url(
+          &url,
+          app.dep_caminho(Dependencia::YtDlp).as_deref(),
+          &app.cfg.comando_cookies(),
+        );
+      }
+      if let Some(url) = acao_toggle_detalhes
+        && !app.analise.expandidos.insert(url.clone())
+      {
+        app.analise.expandidos.remove(&url);
+      }
+      if let Some((url, ajuste)) = acao_ajuste {
+        if ajuste.tem_override() {
+          app.analise.ajustes.insert(url, ajuste);
+        } else {
+          app.analise.ajustes.remove(&url);
+        }
+      }
+      if let Some(url) = acao_limpar_ajuste {
+        app.analise.ajustes.remove(&url);
+      }
+      if let Some(url) = acao_remover {
+        app.analise.remover_url(&url);
+        let restantes: Vec<String> = app
+          .analise
+          .resultados
+          .iter()
+          .map(|r| r.url.clone())
+          .collect();
+        app.url_texto = restantes.join("\n");
+        app.download.url = restantes.first().cloned().unwrap_or_default();
+      }
+
+      let resumo_opcoes = if !modo_lote && urls.len() == 1 && app.fila.editando.is_none() {
+        app.analise.opcoes_efetivas(&urls[0], &app.download)
+      } else {
+        app.download.clone()
+      };
+
+      widgets::hud_label(
+        ui,
+        t,
+        if modo_lote {
+          "Configurações padrão do conjunto"
+        } else {
+          "Configurações de saída"
+        },
+      );
+      ui.add_space(6.0);
+
+      let metodo_str = match resumo_opcoes.metodo {
         MetodoDownload::YtDlp => "Somente yt-dlp",
         MetodoDownload::YtDlpFfmpeg => "yt-dlp + FFmpeg",
       };
-      let formato_audio_original = app.download.metodo == MetodoDownload::YtDlp
-        && app.download.modo_conteudo == ModoConteudo::Audio
-        && app.download.codec_audio == CodecAudio::Original;
+      let formato_audio_original = resumo_opcoes.metodo == MetodoDownload::YtDlp
+        && resumo_opcoes.modo_conteudo == ModoConteudo::Audio
+        && resumo_opcoes.codec_audio == CodecAudio::Original;
       let cont_str = if formato_audio_original {
         "Original da fonte"
       } else {
-        catalog::container(app.download.container).rotulo
+        catalog::container(resumo_opcoes.container).rotulo
       };
-      let video_label = if app.download.metodo == MetodoDownload::YtDlp
-        && app.download.modo_conteudo == ModoConteudo::Video
+      let video_label = if resumo_opcoes.metodo == MetodoDownload::YtDlp
+        && resumo_opcoes.modo_conteudo == ModoConteudo::Video
       {
         "Vídeo (origem)"
       } else {
         "Vídeo"
       };
-      let audio_label = if app.download.metodo == MetodoDownload::YtDlp {
+      let audio_label = if resumo_opcoes.metodo == MetodoDownload::YtDlp {
         "Áudio (origem)"
       } else {
         "Áudio"
       };
-      let vid_str = if app.download.modo_conteudo == ModoConteudo::Audio {
+      let vid_str = if resumo_opcoes.modo_conteudo == ModoConteudo::Audio {
         "Desativado"
       } else {
-        catalog::codec_video(app.download.codec_video).rotulo
+        catalog::codec_video(resumo_opcoes.codec_video).rotulo
       };
-      let aud_str = catalog::codec_audio(app.download.codec_audio).rotulo;
-      let res_str = match app.download.resolucao {
-        EscolhaResolucao::Original => "Original".into(),
-        EscolhaResolucao::Predefinida => catalog::RESOLUCOES
-          .get(app.download.indice_res as usize)
-          .map(|r| r.rotulo.to_string())
-          .unwrap_or_else(|| "Predefinida".into()),
-        EscolhaResolucao::Personalizada => {
-          format!("{}×{}", app.download.largura, app.download.altura)
+      let aud_str = catalog::codec_audio(resumo_opcoes.codec_audio).rotulo;
+      let res_str = if resumo_opcoes.modo_conteudo == ModoConteudo::Audio {
+        "Somente áudio".into()
+      } else {
+        match resumo_opcoes.resolucao {
+          EscolhaResolucao::Original => "Original".into(),
+          EscolhaResolucao::Predefinida => catalog::RESOLUCOES
+            .get(resumo_opcoes.indice_res as usize)
+            .map(|r| r.rotulo.to_string())
+            .unwrap_or_else(|| "Predefinida".into()),
+          EscolhaResolucao::Personalizada => {
+            format!("{}×{}", resumo_opcoes.largura, resumo_opcoes.altura)
+          }
         }
       };
-      let fps_str = match app.download.fps {
-        EscolhaFps::Original => "Original".into(),
-        EscolhaFps::Personalizado => format!("{} fps", app.download.fps_valor),
+      let fps_str = if resumo_opcoes.modo_conteudo == ModoConteudo::Audio {
+        "—".into()
+      } else {
+        match resumo_opcoes.fps {
+          EscolhaFps::Original => "Original".into(),
+          EscolhaFps::Personalizado => format!("{} fps", resumo_opcoes.fps_valor),
+        }
       };
       let cookies_str = if app.cfg.usando_cookies() {
         "Ativo"
@@ -896,18 +1861,34 @@ fn view_download(app: &mut App, ui: &mut Ui, t: &Tokens) {
           app.cancelar_edicao_fila();
         }
       } else {
-        if !app.download.url.trim().is_empty() {
-          ui.label(crate::queue::dominio(&app.download.url));
-          ui.add_space(6.0);
-        }
-        let url_preenchida = !app.download.url.trim().is_empty();
+        let total_urls = urls.len();
+        let (habilitado, rotulo) = if total_urls == 0 {
+          (false, "Adicionar à fila".to_string())
+        } else if total_urls == 1 {
+          (true, "Adicionar à fila".to_string())
+        } else if qtd_prontos == total_urls {
+          (true, format!("Adicionar todos ({qtd_prontos}) à fila"))
+        } else if qtd_prontos > 0 {
+          (
+            true,
+            format!("Adicionar prontos ({qtd_prontos}/{total_urls}) à fila"),
+          )
+        } else if app.analise.em_andamento > 0 {
+          (false, "Aguardando identificação…".to_string())
+        } else {
+          (false, "Nenhuma URL identificada".to_string())
+        };
         if ui
-          .add_enabled_ui(url_preenchida, |ui| {
-            widgets::full_button(ui, t, "Adicionar à fila", ButtonStyle::Primary, 38.0).clicked()
+          .add_enabled_ui(habilitado, |ui| {
+            widgets::full_button(ui, t, &rotulo, ButtonStyle::Primary, 38.0).clicked()
           })
           .inner
         {
-          app.adicionar_a_fila();
+          if total_urls > 1 {
+            app.adicionar_urls_analisadas();
+          } else {
+            app.adicionar_a_fila();
+          }
         }
       }
 
@@ -1336,6 +2317,114 @@ fn view_pipeline(app: &mut App, ui: &mut Ui, t: &Tokens) {
   });
 }
 
+fn miniatura_imagem_fila(
+  ui: &mut Ui,
+  t: &Tokens,
+  entrada: Option<&crate::imagens::EntradaImagem>,
+  tamanho: egui::Vec2,
+  compacto: bool,
+) {
+  let (caixa, _) = ui.allocate_exact_size(tamanho, Sense::hover());
+  ui.painter()
+    .rect_filled(caixa, CornerRadius::ZERO, t.control);
+  ui.painter().rect_stroke(
+    caixa,
+    CornerRadius::ZERO,
+    Stroke::new(1.0_f32, t.line),
+    StrokeKind::Inside,
+  );
+  ui.scope_builder(
+    egui::UiBuilder::new()
+      .max_rect(caixa)
+      .layout(egui::Layout::centered_and_justified(
+        egui::Direction::LeftToRight,
+      )),
+    |ui| match entrada.map(|e| &e.miniatura) {
+      Some(crate::imagens::Miniatura::Pronta(tex)) => {
+        let orig = tex.size_vec2();
+        let escala = ((tamanho.x - 2.0) / orig.x).min((tamanho.y - 2.0) / orig.y);
+        ui.add(egui::Image::new((tex.id(), orig * escala)));
+      }
+      Some(crate::imagens::Miniatura::Carregando) => {
+        ui.spinner();
+      }
+      _ => {
+        let icone = Rect::from_center_size(
+          pos2(caixa.center().x, caixa.center().y - if compacto { 0.0 } else { 8.0 }),
+          vec2(
+            (tamanho.x * 0.34).clamp(16.0, 32.0),
+            (tamanho.y * 0.34).clamp(16.0, 32.0),
+          ),
+        );
+        widgets::paint_icon(ui.painter(), icone, Icon::Image, t.faint);
+        if !compacto && tamanho.y >= 64.0 {
+          ui.painter().text(
+            pos2(caixa.center().x, icone.bottom() + 10.0),
+            Align2::CENTER_CENTER,
+            "Sem prévia",
+            FontId::new(10.5, fam_medium()),
+            t.faint,
+          );
+        }
+      }
+    },
+  );
+}
+
+fn botao_modo_grade(
+  ui: &mut Ui,
+  t: &Tokens,
+  label: &str,
+  active: bool,
+  size: f32,
+  tooltip: &str,
+) -> egui::Response {
+  let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
+  let hovered = resp.hovered();
+  let fill = if active {
+    t.segment_selected
+  } else if hovered {
+    t.hover
+  } else {
+    t.surface
+  };
+  let border = if active {
+    t.line_strong
+  } else if hovered {
+    t.hover_border
+  } else {
+    t.line
+  };
+  let fg = if active {
+    t.accent_ink
+  } else if hovered {
+    t.ink_strong
+  } else {
+    t.muted
+  };
+  ui.painter().rect_filled(rect, CornerRadius::ZERO, fill);
+  ui.painter().rect_stroke(
+    rect,
+    CornerRadius::ZERO,
+    Stroke::new(1.0_f32, border),
+    StrokeKind::Inside,
+  );
+  if active {
+    widgets::paint_underline(ui.painter(), rect, t.accent);
+  }
+  ui.painter().text(
+    rect.center(),
+    Align2::CENTER_CENTER,
+    label,
+    FontId::new(11.0, fam_bold()),
+    fg,
+  );
+  if hovered {
+    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+  }
+  resp.on_hover_text(tooltip)
+}
+
 fn view_imagens(app: &mut App, ui: &mut Ui, t: &Tokens) {
   page_header(
     ui,
@@ -1346,6 +2435,7 @@ fn view_imagens(app: &mut App, ui: &mut Ui, t: &Tokens) {
       ui.spacing_mut().item_spacing.x = 8.0;
       if widgets::icon_button(ui, t, Icon::Trash, false, 30.0, "Limpar lista").clicked() {
         app.caminhos_imagem.clear();
+        app.busca_imagem_fila.clear();
       }
       if widgets::action_button(
         ui,
@@ -1358,27 +2448,90 @@ fn view_imagens(app: &mut App, ui: &mut Ui, t: &Tokens) {
       .clicked()
         && let Some(lista) = rfd::FileDialog::new().pick_files()
       {
-        app.caminhos_imagem.extend(lista);
+        for p in lista {
+          if !app.caminhos_imagem.contains(&p) {
+            app.caminhos_imagem.push(p);
+          }
+        }
       }
     },
   );
 
   let avail = ui.available_width();
-  let two_col = avail >= 760.0;
+  let two_col = avail >= 860.0;
   let gap = 16.0;
-  let left_w = if two_col { (avail - gap) * 0.56 } else { avail };
+  let left_w = if two_col { (avail - gap) * 0.62 } else { avail };
   let right_w = if two_col { avail - gap - left_w } else { avail };
+  let viewport_h = ui.ctx().screen_rect().height();
+  let queue_h = if two_col {
+    (viewport_h - 290.0).clamp(320.0, 680.0)
+  } else {
+    380.0
+  };
 
   let draw_left = |ui: &mut Ui, app: &mut App| {
     widgets::card(ui, t, |ui| {
+      let total = app.caminhos_imagem.len();
+      let filtro_ativo = !app.busca_imagem_fila.trim().is_empty();
+      let filtrados: Vec<(usize, PathBuf)> = app
+        .caminhos_imagem
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| crate::imagens::corresponde_busca(p, &app.busca_imagem_fila))
+        .map(|(i, p)| (i, p.clone()))
+        .collect();
+
       ui.horizontal(|ui| {
         widgets::card_title(ui, t, "Fila de arquivos", None);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+          ui.spacing_mut().item_spacing.x = 4.0;
+          if botao_modo_grade(
+            ui,
+            t,
+            "4×",
+            app.modo_imagens == crate::imagens::ModoImagens::Grade4,
+            26.0,
+            "Grade com 4 colunas (adaptativa)",
+          )
+          .clicked()
+          {
+            app.modo_imagens = crate::imagens::ModoImagens::Grade4;
+          }
+          if botao_modo_grade(
+            ui,
+            t,
+            "2×",
+            app.modo_imagens == crate::imagens::ModoImagens::Grade2,
+            26.0,
+            "Grade com 2 colunas (adaptativa)",
+          )
+          .clicked()
+          {
+            app.modo_imagens = crate::imagens::ModoImagens::Grade2;
+          }
+          if widgets::icon_button(
+            ui,
+            t,
+            Icon::List,
+            app.modo_imagens == crate::imagens::ModoImagens::Lista,
+            26.0,
+            "Visualização em lista",
+          )
+          .clicked()
+          {
+            app.modo_imagens = crate::imagens::ModoImagens::Lista;
+          }
+          ui.add_space(6.0);
+          let pill_txt = if filtro_ativo {
+            format!("{}/{total} ARQ.", filtrados.len())
+          } else {
+            format!("{total} ARQUIVO(S)")
+          };
           widgets::status_pill(
             ui,
             t,
-            &format!("{} ARQUIVO(S)", app.caminhos_imagem.len()),
-            if app.caminhos_imagem.is_empty() {
+            &pill_txt,
+            if total == 0 {
               Tone::Neutral
             } else {
               Tone::Accent
@@ -1386,10 +2539,32 @@ fn view_imagens(app: &mut App, ui: &mut Ui, t: &Tokens) {
           );
         });
       });
-      ui.add_space(10.0);
+
+      ui.add_space(8.0);
+
+      if total > 0 {
+        ui.horizontal(|ui| {
+          let tem_busca = !app.busca_imagem_fila.is_empty();
+          let clear_w = if tem_busca { 30.0 } else { 0.0 };
+          let input_w = (ui.available_width() - if tem_busca { clear_w + 6.0 } else { 0.0 }).max(120.0);
+          ui.add_sized(
+            [input_w, 28.0],
+            egui::TextEdit::singleline(&mut app.busca_imagem_fila)
+              .hint_text("Filtrar arquivos na fila… (nome, formato ou pasta)")
+              .margin(egui::Margin::symmetric(10, 5)),
+          );
+          if tem_busca
+            && widgets::icon_button(ui, t, Icon::Close, false, 28.0, "Limpar busca").clicked()
+          {
+            app.busca_imagem_fila.clear();
+          }
+        });
+        ui.add_space(8.0);
+      }
 
       if app.caminhos_imagem.is_empty() {
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 220.0), Sense::hover());
+        let drop_h = queue_h.clamp(220.0, 340.0);
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), drop_h), Sense::hover());
         ui.painter().rect_filled(rect, CornerRadius::ZERO, t.sunken);
         ui.painter().rect_stroke(
           rect,
@@ -1416,61 +2591,227 @@ fn view_imagens(app: &mut App, ui: &mut Ui, t: &Tokens) {
           FontId::new(12.0, FontFamily::Proportional),
           t.muted,
         );
+      } else if filtrados.is_empty() {
+        egui::Frame::new()
+          .fill(t.sunken)
+          .stroke(t.hairline())
+          .corner_radius(CornerRadius::ZERO)
+          .inner_margin(egui::Margin::symmetric(14, 28))
+          .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.vertical_centered(|ui| {
+              ui.label(
+                egui::RichText::new("Nenhum arquivo corresponde à busca.")
+                  .font(FontId::new(12.5, fam_medium()))
+                  .color(t.muted),
+              );
+              ui.add_space(6.0);
+              if widgets::action_button(ui, t, "Limpar filtro", ButtonStyle::Secondary, 110.0, 26.0)
+                .clicked()
+              {
+                app.busca_imagem_fila.clear();
+              }
+            });
+          });
       } else {
         let mut remover: Option<usize> = None;
         egui::Frame::new()
           .fill(t.sunken)
           .stroke(t.hairline())
           .corner_radius(CornerRadius::ZERO)
+          .inner_margin(egui::Margin::same(8))
           .show(ui, |ui| {
+            ui.set_width(ui.available_width());
             egui::ScrollArea::vertical()
               .id_salt("img_queue_scroll")
-              .max_height(320.0)
+              .auto_shrink([false, false])
+              .min_scrolled_height(queue_h)
+              .max_height(queue_h)
               .show(ui, |ui| {
-                for (i, path) in app.caminhos_imagem.iter().enumerate() {
-                  if i > 0 {
-                    widgets::divider(ui, t);
-                  }
-                  let name = path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("arquivo");
-                  let ext = path
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .unwrap_or("")
-                    .to_uppercase();
-                  egui::Frame::new()
-                    .inner_margin(egui::Margin::symmetric(10, 7))
-                    .show(ui, |ui| {
-                      ui.horizontal(|ui| {
-                        widgets::status_pill(
-                          ui,
-                          t,
-                          if ext.is_empty() { "IMG" } else { &ext },
-                          Tone::Neutral,
-                        );
-                        ui.label(
-                          egui::RichText::new(name)
-                            .font(FontId::new(12.5, fam_medium()))
-                            .color(t.ink_strong),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                          if widgets::icon_button(
-                            ui,
-                            t,
-                            Icon::Close,
-                            false,
-                            22.0,
-                            "Remover da fila",
-                          )
-                          .clicked()
-                          {
-                            remover = Some(i);
-                          }
+                let inner_w = (ui.available_width() - 8.0).max(160.0);
+                let modo = app.modo_imagens;
+                let cols = modo.colunas(inner_w);
+
+                if modo == crate::imagens::ModoImagens::Lista {
+                  ui.spacing_mut().item_spacing.y = 6.0;
+                  for (orig_idx, path) in &filtrados {
+                    let name = path
+                      .file_name()
+                      .and_then(|n| n.to_str())
+                      .unwrap_or("arquivo");
+                    let ext = path
+                      .extension()
+                      .and_then(|e| e.to_str())
+                      .unwrap_or("")
+                      .to_uppercase();
+                    let entrada = app.cache_imagens.obter(path);
+                    let meta = crate::imagens::resumo_meta(entrada);
+                    let full_path = path.display().to_string();
+
+                    egui::Frame::new()
+                      .fill(t.surface)
+                      .stroke(t.hairline())
+                      .corner_radius(CornerRadius::ZERO)
+                      .inner_margin(egui::Margin::same(8))
+                      .show(ui, |ui| {
+                        ui.set_width(inner_w - 16.0);
+                        ui.horizontal(|ui| {
+                          ui.spacing_mut().item_spacing.x = 10.0;
+                          miniatura_imagem_fila(ui, t, entrada, vec2(46.0, 46.0), true);
+                          ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 3.0;
+                            ui.horizontal(|ui| {
+                              ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                  if widgets::icon_button(
+                                    ui,
+                                    t,
+                                    Icon::Close,
+                                    false,
+                                    24.0,
+                                    "Remover da fila",
+                                  )
+                                  .clicked()
+                                  {
+                                    remover = Some(*orig_idx);
+                                  }
+                                  ui.with_layout(
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                      widgets::status_pill(
+                                        ui,
+                                        t,
+                                        if ext.is_empty() { "IMG" } else { &ext },
+                                        Tone::Neutral,
+                                      );
+                                      ui.add(
+                                        egui::Label::new(
+                                          egui::RichText::new(name)
+                                            .font(FontId::new(12.5, fam_semibold()))
+                                            .color(t.ink_strong),
+                                        )
+                                        .truncate(),
+                                      )
+                                      .on_hover_text(&full_path);
+                                    },
+                                  );
+                                },
+                              );
+                            });
+                            if !meta.is_empty() {
+                              ui.label(
+                                egui::RichText::new(meta)
+                                  .font(FontId::new(11.0, FontFamily::Monospace))
+                                  .color(t.faint),
+                              );
+                            }
+                          });
                         });
                       });
+                  }
+                } else {
+                  let card_gap = 8.0;
+                  let card_w = ((inner_w - card_gap * (cols as f32 - 1.0)) / cols as f32)
+                    .floor()
+                    .max(96.0);
+                  let compacto = cols >= 4 || card_w < 170.0;
+                  let pad = if compacto { 6.0 } else { 8.0 };
+                  let thumb_side = (card_w - pad * 2.0 - 2.0).clamp(64.0, 340.0);
+
+                  ui.spacing_mut().item_spacing.y = card_gap;
+                  for row in filtrados.chunks(cols) {
+                    ui.horizontal_top(|ui| {
+                      ui.spacing_mut().item_spacing.x = card_gap;
+                      for (orig_idx, path) in row {
+                        let name = path
+                          .file_name()
+                          .and_then(|n| n.to_str())
+                          .unwrap_or("arquivo");
+                        let ext = path
+                          .extension()
+                          .and_then(|e| e.to_str())
+                          .unwrap_or("")
+                          .to_uppercase();
+                        let entrada = app.cache_imagens.obter(path);
+                        let meta = crate::imagens::resumo_meta(entrada);
+                        let full_path = path.display().to_string();
+
+                        egui::Frame::new()
+                          .fill(t.surface)
+                          .stroke(t.hairline())
+                          .corner_radius(CornerRadius::ZERO)
+                          .inner_margin(egui::Margin::same(pad as i8))
+                          .show(ui, |ui| {
+                            ui.set_width((card_w - pad * 2.0 - 2.0).max(76.0));
+                            ui.vertical(|ui| {
+                              ui.spacing_mut().item_spacing.y = 5.0;
+                              miniatura_imagem_fila(
+                                ui,
+                                t,
+                                entrada,
+                                vec2(thumb_side, thumb_side),
+                                compacto,
+                              );
+                              ui.horizontal(|ui| {
+                                ui.with_layout(
+                                  egui::Layout::right_to_left(egui::Align::Center),
+                                  |ui| {
+                                    if widgets::icon_button(
+                                      ui,
+                                      t,
+                                      Icon::Close,
+                                      false,
+                                      20.0,
+                                      "Remover da fila",
+                                    )
+                                    .clicked()
+                                    {
+                                      remover = Some(*orig_idx);
+                                    }
+                                    ui.with_layout(
+                                      egui::Layout::left_to_right(egui::Align::Center),
+                                      |ui| {
+                                        ui.add(
+                                          egui::Label::new(
+                                            egui::RichText::new(name)
+                                              .font(FontId::new(
+                                                if compacto { 11.0 } else { 12.0 },
+                                                fam_semibold(),
+                                              ))
+                                              .color(t.ink_strong),
+                                          )
+                                          .truncate(),
+                                        )
+                                        .on_hover_text(&full_path);
+                                      },
+                                    );
+                                  },
+                                );
+                              });
+                              ui.horizontal(|ui| {
+                                widgets::status_pill(
+                                  ui,
+                                  t,
+                                  if ext.is_empty() { "IMG" } else { &ext },
+                                  Tone::Neutral,
+                                );
+                                if !compacto && !meta.is_empty() {
+                                  ui.add(
+                                    egui::Label::new(
+                                      egui::RichText::new(meta)
+                                        .font(FontId::new(10.5, FontFamily::Monospace))
+                                        .color(t.faint),
+                                    )
+                                    .truncate(),
+                                  );
+                                }
+                              });
+                            });
+                          });
+                      }
                     });
+                  }
                 }
               });
           });
@@ -1527,11 +2868,11 @@ fn view_imagens(app: &mut App, ui: &mut Ui, t: &Tokens) {
       );
     });
 
-    ui.add_space(14.0);
+    ui.add_space(10.0);
 
     widgets::card(ui, t, |ui| {
       widgets::card_title(ui, t, "Ajustes de conversão", None);
-      ui.add_space(10.0);
+      ui.add_space(6.0);
 
       ui.horizontal(|ui| {
         widgets::hud_label(ui, t, "Qualidade");
@@ -1550,7 +2891,7 @@ fn view_imagens(app: &mut App, ui: &mut Ui, t: &Tokens) {
       });
       ui.add(egui::Slider::new(&mut app.imagem.qualidade, -1..=100).show_value(false));
 
-      ui.add_space(8.0);
+      ui.add_space(6.0);
       ui.horizontal(|ui| {
         widgets::hud_label(ui, t, "Compressão");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1568,9 +2909,9 @@ fn view_imagens(app: &mut App, ui: &mut Ui, t: &Tokens) {
       });
       ui.add(egui::Slider::new(&mut app.imagem.compressao, -1..=9).show_value(false));
 
-      ui.add_space(10.0);
+      ui.add_space(8.0);
       widgets::divider(ui, t);
-      ui.add_space(10.0);
+      ui.add_space(8.0);
 
       widgets::toggle_switch(ui, t, &mut app.imagem.redimensionar, "Redimensionar saída");
       if app.imagem.redimensionar {
@@ -1643,21 +2984,22 @@ fn view_imagens(app: &mut App, ui: &mut Ui, t: &Tokens) {
   };
 
   if two_col {
+    let col_h = ui.available_height().max(queue_h + 120.0);
     ui.horizontal_top(|ui| {
       ui.spacing_mut().item_spacing.x = gap;
       ui.allocate_ui_with_layout(
-        vec2(left_w.max(200.0), 0.0),
+        vec2(left_w.max(240.0), col_h),
         egui::Layout::top_down(egui::Align::Min),
         |ui| {
-          ui.set_width(left_w.max(200.0));
+          ui.set_width(left_w.max(240.0));
           draw_left(ui, app);
         },
       );
       ui.allocate_ui_with_layout(
-        vec2(right_w.max(180.0), 0.0),
+        vec2(right_w.max(220.0), col_h),
         egui::Layout::top_down(egui::Align::Min),
         |ui| {
-          ui.set_width(right_w.max(180.0));
+          ui.set_width(right_w.max(220.0));
           draw_right(ui, app);
         },
       );
@@ -2342,43 +3684,89 @@ fn view_sobre(app: &mut App, ui: &mut Ui, t: &Tokens) {
   });
 
   ui.add_space(16.0);
-  widgets::hud_label(ui, t, "Diagnóstico de dependências");
+  let localizadas = app
+    .deps_snapshot
+    .iter()
+    .filter(|s| s.caminho.is_some())
+    .count();
+  let total = app.deps_snapshot.len();
+  let (rotulo, tom) = if app.verificando_deps {
+    ("VERIFICANDO", Tone::Neutral)
+  } else if localizadas == total {
+    ("TODAS LOCALIZADAS", Tone::Good)
+  } else {
+    ("FALTAM FERRAMENTAS", Tone::Warn)
+  };
+  ui.horizontal(|ui| {
+    widgets::hud_label(ui, t, "Diagnóstico de dependências");
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+      widgets::status_pill(ui, t, &format!("{localizadas}/{total} · {rotulo}"), tom);
+      if ui.small_button("Recolher").clicked() {
+        app.deps_detalhes = [false; 4];
+      }
+      if ui.small_button("Expandir todas").clicked() {
+        app.deps_detalhes = [true; 4];
+      }
+    });
+  });
   ui.add_space(6.0);
 
-  // Tabela estilo ArtCraft Launcher
+  // Tabela com expansão por linha, no mesmo padrão da fila de downloads
   egui::Frame::new()
     .fill(t.surface)
     .stroke(t.hairline())
     .corner_radius(CornerRadius::ZERO)
     .show(ui, |ui| {
+      let celula_titulo = |ui: &mut Ui, largura: f32, texto: &str| {
+        ui.add_sized(
+          [largura, 16.0],
+          egui::Label::new(
+            egui::RichText::new(texto.to_uppercase())
+              .font(FontId::new(10.5, fam_semibold()))
+              .color(t.faint),
+          ),
+        );
+      };
       egui::Frame::new()
         .fill(t.table_header)
         .inner_margin(egui::Margin::symmetric(14, 8))
         .show(ui, |ui| {
           ui.horizontal(|ui| {
-            ui.allocate_ui(vec2(140.0, 16.0), |ui| {
-              widgets::hud_label(ui, t, "Ferramenta")
-            });
-            ui.allocate_ui(vec2(84.0, 16.0), |ui| widgets::hud_label(ui, t, "Status"));
-            ui.allocate_ui(vec2(260.0, 16.0), |ui| widgets::hud_label(ui, t, "Caminho"));
-            widgets::hud_label(ui, t, "Versão");
+            ui.add_space(34.0);
+            celula_titulo(ui, 118.0, "Ferramenta");
+            celula_titulo(ui, 76.0, "Status");
+            celula_titulo(ui, 170.0, "Versão");
+            widgets::hud_label(ui, t, "Caminho");
           });
         });
 
-      for snap in &app.deps_snapshot {
+      for i in 0..app.deps_snapshot.len() {
+        let snap = app.deps_snapshot[i].clone();
+        let idx = snap.dep as usize;
         widgets::divider(ui, t);
         egui::Frame::new()
-          .inner_margin(egui::Margin::symmetric(14, 10))
+          .inner_margin(egui::Margin::symmetric(14, 8))
           .show(ui, |ui| {
             ui.horizontal(|ui| {
-              ui.allocate_ui(vec2(140.0, 20.0), |ui| {
-                ui.label(
+              let (seta, dica) = if app.deps_detalhes[idx] {
+                (Icon::ChevronUp, "Ocultar detalhes")
+              } else {
+                (Icon::ChevronDown, "Ver detalhes")
+              };
+              if widgets::icon_button(ui, t, seta, app.deps_detalhes[idx], 22.0, dica).clicked() {
+                app.deps_detalhes[idx] = !app.deps_detalhes[idx];
+              }
+              ui.add_space(4.0);
+              ui.add_sized(
+                [118.0, 22.0],
+                egui::Label::new(
                   egui::RichText::new(snap.dep.rotulo())
                     .font(FontId::new(13.0, fam_semibold()))
                     .color(t.ink_strong),
-                );
-              });
-              ui.allocate_ui(vec2(84.0, 20.0), |ui| {
+                ),
+              );
+              let (rect, _) = ui.allocate_exact_size(vec2(76.0, 22.0), egui::Sense::hover());
+              ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
                 if app.verificando_deps {
                   widgets::status_pill(ui, t, "CHECANDO", Tone::Neutral);
                 } else if snap.caminho.is_some() {
@@ -2387,13 +3775,28 @@ fn view_sobre(app: &mut App, ui: &mut Ui, t: &Tokens) {
                   widgets::status_pill(ui, t, "FALTA", Tone::Bad);
                 }
               });
-              ui.allocate_ui(vec2(260.0, 20.0), |ui| {
-                let path_str = snap
-                  .caminho
-                  .as_ref()
-                  .map(|p| p.display().to_string())
-                  .unwrap_or_else(|| "Não localizado no PATH ou [dependencies]".into());
-                ui.label(
+              let ver = snap.versao.as_deref().unwrap_or("—");
+              let curto = ver.lines().next().unwrap_or(ver);
+              ui.add_sized(
+                [170.0, 22.0],
+                egui::Label::new(
+                  egui::RichText::new(curto)
+                    .font(FontId::new(11.5, FontFamily::Monospace))
+                    .color(if snap.caminho.is_some() {
+                      t.muted
+                    } else {
+                      t.faint
+                    }),
+                )
+                .truncate(),
+              );
+              let path_str = snap
+                .caminho
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "Não localizado no PATH ou [dependencies]".into());
+              ui.add(
+                egui::Label::new(
                   egui::RichText::new(path_str)
                     .font(FontId::new(11.5, FontFamily::Monospace))
                     .color(if snap.caminho.is_some() {
@@ -2401,16 +3804,50 @@ fn view_sobre(app: &mut App, ui: &mut Ui, t: &Tokens) {
                     } else {
                       t.faint
                     }),
-                );
-              });
-              let ver = snap.versao.as_deref().unwrap_or("—");
-              ui.label(
-                egui::RichText::new(ver)
-                  .font(FontId::new(11.5, FontFamily::Monospace))
-                  .color(t.faint),
+                )
+                .truncate(),
               );
             });
           });
+
+        if app.deps_detalhes[idx] {
+          widgets::divider(ui, t);
+          egui::Frame::new()
+            .fill(t.table_header)
+            .inner_margin(egui::Margin::symmetric(34, 10))
+            .show(ui, |ui| {
+              egui::Grid::new(("dep_detalhes", snap.dep))
+                .num_columns(2)
+                .spacing([16.0, 4.0])
+                .show(ui, |ui| {
+                  let mut campo = |nome: &str, valor: &str| {
+                    ui.weak(nome);
+                    ui.add(egui::Label::new(valor.to_owned()).wrap());
+                    ui.end_row();
+                  };
+                  campo("Função", snap.dep.uso());
+                  campo(
+                    "Caminho completo",
+                    &snap
+                      .caminho
+                      .as_ref()
+                      .map(|p| p.display().to_string())
+                      .unwrap_or_else(|| "Não localizado".into()),
+                  );
+                  campo(
+                    "Versão detectada",
+                    snap.versao.as_deref().unwrap_or("Não disponível"),
+                  );
+                  campo("Comando de versão", snap.dep.argumento_versao());
+                  let nomes = snap.dep.nomes().join(", ");
+                  campo("Nomes procurados", &nomes);
+                  campo("Chave em [dependencies]", snap.dep.chave());
+                  if snap.caminho.is_none() && !app.verificando_deps {
+                    campo("Como resolver", snap.dep.dica());
+                  }
+                });
+            });
+        }
       }
     });
 }

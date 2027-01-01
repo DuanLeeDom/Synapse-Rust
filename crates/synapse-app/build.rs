@@ -13,12 +13,22 @@ fn main() {
 #[cfg(windows)]
 mod windows {
   pub fn embed_resources() {
-    let ico = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/app-icon/synapse.ico");
+    let ico = concat!(
+      env!("CARGO_MANIFEST_DIR"),
+      "/../../assets/app-icon/synapse.ico"
+    );
     let mut res = winresource::WindowsResource::new();
-    res.set_icon(ico)
+    res
+      .set_icon(ico)
       .set("ProductName", "Synapse")
-      .set("FileDescription", "Synapse media acquisition and processing tool")
-      .set("LegalCopyright", "Copyright (c) 2026 Duan Lee. MIT License.")
+      .set(
+        "FileDescription",
+        "Synapse media acquisition and processing tool",
+      )
+      .set(
+        "LegalCopyright",
+        "Copyright (c) 2026 Duan Lee. MIT License.",
+      )
       .set("OriginalFilename", "synapse.exe")
       .set("InternalName", "synapse");
     if let Err(e) = res.compile() {

@@ -1,6 +1,9 @@
 use std::sync::Arc;
 
-use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle, Visuals};
+use eframe::egui::{
+  self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle,
+  Visuals,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ModoTema {
@@ -151,7 +154,12 @@ const fn pick(dark: bool, dark_rgb: u32, light_rgb: u32) -> Color32 {
 }
 
 pub fn tint(color: Color32, alpha: f32) -> Color32 {
-  Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), (alpha.clamp(0.0, 1.0) * 255.0).round() as u8)
+  Color32::from_rgba_unmultiplied(
+    color.r(),
+    color.g(),
+    color.b(),
+    (alpha.clamp(0.0, 1.0) * 255.0).round() as u8,
+  )
 }
 
 impl Tokens {
@@ -356,22 +364,18 @@ pub fn apply_theme(ctx: &egui::Context, t: &Tokens) {
   ctx.set_visuals(visuals);
 
   let mut style = (*ctx.style()).clone();
-  style.text_styles.insert(
-    TextStyle::Heading,
-    FontId::new(18.0, fam_bold()),
-  );
-  style.text_styles.insert(
-    TextStyle::Body,
-    FontId::new(13.0, FontFamily::Proportional),
-  );
-  style.text_styles.insert(
-    TextStyle::Button,
-    FontId::new(13.0, fam_semibold()),
-  );
-  style.text_styles.insert(
-    TextStyle::Small,
-    FontId::new(11.0, fam_medium()),
-  );
+  style
+    .text_styles
+    .insert(TextStyle::Heading, FontId::new(18.0, fam_bold()));
+  style
+    .text_styles
+    .insert(TextStyle::Body, FontId::new(13.0, FontFamily::Proportional));
+  style
+    .text_styles
+    .insert(TextStyle::Button, FontId::new(13.0, fam_semibold()));
+  style
+    .text_styles
+    .insert(TextStyle::Small, FontId::new(11.0, fam_medium()));
   style.text_styles.insert(
     TextStyle::Monospace,
     FontId::new(12.0, FontFamily::Monospace),

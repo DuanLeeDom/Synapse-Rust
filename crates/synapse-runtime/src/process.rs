@@ -163,26 +163,6 @@ fn drenar<R: Read>(reader: R, buffer: Buffer) {
   }
 }
 
-#[cfg(test)]
-mod tests {
-  use super::{Buffer, drenar};
-  use std::io::Cursor;
-  use std::sync::{Arc, Mutex};
-
-  #[test]
-  fn drena_saida_separada_por_carriage_return_e_newline() {
-    let buffer: Buffer = Arc::new(Mutex::new(Vec::new()));
-    drenar(
-      Cursor::new(b"[download] 50%\rframe=1\nultimo trecho"),
-      Arc::clone(&buffer),
-    );
-    assert_eq!(
-      buffer.lock().unwrap().as_slice(),
-      b"[download] 50%\rframe=1\nultimo trecho"
-    );
-  }
-}
-
 /// Executa um comando curto capturando toda a saída (sem risco de deadlock).
 pub fn capturar_saida(
   programa: &Path,
@@ -249,4 +229,24 @@ fn encerrar_arvore(pid: u32) {
     .stdout(Stdio::null())
     .stderr(Stdio::null())
     .status();
+}
+
+#[cfg(test)]
+mod tests {
+  use super::{Buffer, drenar};
+  use std::io::Cursor;
+  use std::sync::{Arc, Mutex};
+
+  #[test]
+  fn drena_saida_separada_por_carriage_return_e_newline() {
+    let buffer: Buffer = Arc::new(Mutex::new(Vec::new()));
+    drenar(
+      Cursor::new(b"[download] 50%\rframe=1\nultimo trecho"),
+      Arc::clone(&buffer),
+    );
+    assert_eq!(
+      buffer.lock().unwrap().as_slice(),
+      b"[download] 50%\rframe=1\nultimo trecho"
+    );
+  }
 }

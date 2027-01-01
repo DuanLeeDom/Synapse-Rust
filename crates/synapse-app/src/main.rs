@@ -1,7 +1,9 @@
 // Sem janela de console no Windows nas versões de distribuição.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+mod analise;
 mod andamento;
 mod atualizacao;
+mod imagens;
 mod queue;
 mod theme;
 mod views;
@@ -16,7 +18,7 @@ use eframe::egui;
 use synapse_core::catalog;
 use synapse_core::config::{COOKIES_ARQUIVO, COOKIES_NAVEGADOR, Configuracoes};
 use synapse_core::deps::{Dependencia, GerenciadorDependencias};
-use synapse_core::download_model::DownloadOpcoes;
+use synapse_core::download_model::{DownloadOpcoes, EscolhaResolucao};
 use synapse_core::image_formats::{self, OpcoesConversao};
 use synapse_core::video_proc::OpcoesVideo;
 use synapse_runtime::process::{ModoEncerramento, ProcessoGerenciado};
@@ -183,21 +185,28 @@ pub struct App {
   pub aba: Aba,
   pub secao_prefs: SecaoPrefs,
   pub modo_pipeline: ModoVisao,
+  pub modo_imagens: imagens::ModoImagens,
   pub busca_pipeline: String,
   pub busca_imagem_formato: String,
+  pub busca_imagem_fila: String,
   pub tema: ModoTema,
   pub acento: Acento,
   pub console_aberto: bool,
   pub base_dir: PathBuf,
   pub cfg: Configuracoes,
   pub deps_snapshot: Vec<DepSnapshot>,
+  pub deps_detalhes: [bool; 4],
   pub verificando_deps: bool,
   pub icone_tex: Option<egui::TextureHandle>,
   pub download: DownloadOpcoes,
+  pub url_texto: String,
+  pub analise: analise::Analise,
+  pub analise_debounce: Option<std::time::Instant>,
   pub pasta_download_text: String,
   pub video: OpcoesVideo,
   pub imagem: OpcoesConversao,
   pub caminhos_imagem: Vec<PathBuf>,
+  pub cache_imagens: imagens::CacheImagens,
   pub arquivo_video: PathBuf,
   pub formato_imagem: String,
   pub perfil_editor: usize,
@@ -245,10 +254,15 @@ impl App {
       )
     });
 
-    let download = DownloadOpcoes {
+    let mut download = DownloadOpcoes {
       pasta: cfg.pasta_destino_efetiva(),
       ..Default::default()
     };
+    // Hook de teste/visualização: inicia com resolução personalizada selecionada.
+    if std::env::var_os("SYNAPSE_DEV_RESOLUCAO").is_some() {
+      download.resolucao = EscolhaResolucao::Personalizada;
+      download.harmonizar();
+    }
 
     let deps_snapshot = Dependencia::TODAS
       .iter()
@@ -263,21 +277,28 @@ impl App {
       aba: Aba::Download,
       secao_prefs: SecaoPrefs::Geral,
       modo_pipeline: ModoVisao::Grade,
+      modo_imagens: imagens::ModoImagens::Grade2,
       busca_pipeline: String::new(),
       busca_imagem_formato: String::new(),
+      busca_imagem_fila: String::new(),
       tema,
       acento,
       console_aberto: false,
       base_dir,
+      url_texto: String::new(),
+      analise: analise::Analise::default(),
+      analise_debounce: None,
       pasta_download_text: download.pasta.to_string_lossy().into_owned(),
       cfg,
       deps_snapshot,
+      deps_detalhes: [false; 4],
       verificando_deps: false,
       icone_tex,
       download,
       video: OpcoesVideo::default(),
       imagem: OpcoesConversao::default(),
       caminhos_imagem: Vec::new(),
+      cache_imagens: imagens::CacheImagens::default(),
       arquivo_video: PathBuf::new(),
       formato_imagem: "png".into(),
       perfil_editor: 0,
@@ -646,14 +667,52 @@ impl eframe::App for App {
     if let Some(lista) = self.estado.drenar_eventos() {
       self.deps_snapshot = lista;
       self.verificando_deps = false;
+      if let Some(ytdlp) = self.dep_caminho(Dependencia::YtDlp) {
+        self
+          .analise
+          .retentar_sem_ytdlp(&ytdlp, &self.cfg.comando_cookies());
+      }
     }
     self.atualizar_previews(ctx);
+    self.analise.drenar(ctx);
+    self.cache_imagens.sincronizar(&self.caminhos_imagem);
+    self.cache_imagens.drenar(ctx);
+    if let Some(inicio) = self.analise_debounce {
+      if inicio.elapsed() >= std::time::Duration::from_millis(450) {
+        self.analise_debounce = None;
+        let urls = analise::dividir_urls(&self.url_texto);
+        self.analise.atualizar_urls(
+          &urls,
+          self.dep_caminho(Dependencia::YtDlp).as_deref(),
+          &self.cfg.comando_cookies(),
+        );
+      } else {
+        ctx.request_repaint_after(std::time::Duration::from_millis(120));
+      }
+    } else if !self.analise.resultados.is_empty() && self.fila.editando.is_none() {
+      let urls = analise::dividir_urls(&self.url_texto);
+      self.analise.sincronizar_cookies(
+        &urls,
+        self.dep_caminho(Dependencia::YtDlp).as_deref(),
+        &self.cfg.comando_cookies(),
+      );
+    }
     self.avancar_fila();
     let falta_ytdlp = !self.verificando_deps && !self.dep_localizada(Dependencia::YtDlp);
-    if self.atualizacao.painel(ctx, falta_ytdlp, self.estado.ocupado) {
+    if self.atualizacao.painel(
+      ctx,
+      falta_ytdlp,
+      self.estado.ocupado,
+      self.cfg.verificar_atualizacoes,
+    ) {
       self.atualizar_dependencias_async();
     }
-    if self.estado.ocupado || self.verificando_deps || self.tem_previews_pendentes() {
+    if self.estado.ocupado
+      || self.verificando_deps
+      || self.tem_previews_pendentes()
+      || self.analise.pendentes()
+      || self.cache_imagens.tem_pendentes()
+    {
       // Atualiza em cadência suave (~12Hz) enquanto trabalha; zero uso em repouso.
       ctx.request_repaint_after(std::time::Duration::from_millis(80));
     }

@@ -41,6 +41,32 @@ impl Dependencia {
     }
   }
 
+  pub fn uso(self) -> &'static str {
+    match self {
+      Self::Ffmpeg => "Converte e normaliza vídeo e áudio para formatos prontos para edição.",
+      Self::YtDlp => "Baixa vídeos e áudios de URLs e gerencia cookies dos sites.",
+      Self::ImageMagick => "Converte e processa imagens em lote (142 formatos no catálogo).",
+      Self::Ffprobe => "Inspeciona duração, resolução e faixas de arquivos de mídia.",
+    }
+  }
+
+  pub fn dica(self) -> &'static str {
+    match self {
+      Self::YtDlp => {
+        "Use o botão «Instalar yt-dlp» no aviso do topo, ou baixe o binário oficial e coloque no PATH."
+      }
+      Self::Ffmpeg => {
+        "Instale o FFmpeg pelo gerenciador do sistema ou defina `ffmpeg` na seção [dependencies] do synapse.ini."
+      }
+      Self::ImageMagick => {
+        "Instale o ImageMagick 7 (`magick`) pelo gerenciador do sistema ou defina `imagemagick` em [dependencies]."
+      }
+      Self::Ffprobe => {
+        "O FFprobe acompanha o FFmpeg; instale os dois juntos ou defina `qt` em [dependencies]."
+      }
+    }
+  }
+
   pub fn nomes(self) -> &'static [&'static str] {
     match self {
       Self::Ffmpeg => &["ffmpeg", "ffmpeg.exe"],
@@ -188,7 +214,11 @@ fn testar(dep: Dependencia, exe: &Path) -> Option<String> {
   if !saida.status.success() {
     return None;
   }
-  let linha = String::from_utf8_lossy(&saida.stdout).lines().next()?.trim().to_string();
+  let linha = String::from_utf8_lossy(&saida.stdout)
+    .lines()
+    .next()?
+    .trim()
+    .to_string();
   // O convert.exe do Windows não é o ImageMagick.
   (dep != Dependencia::ImageMagick || linha.contains("ImageMagick")).then_some(linha)
 }
@@ -207,7 +237,11 @@ fn e_executavel(caminho: &Path) -> bool {
     caminho
       .extension()
       .and_then(|e| e.to_str())
-      .is_some_and(|e| ["exe", "cmd", "bat"].iter().any(|x| e.eq_ignore_ascii_case(x)))
+      .is_some_and(|e| {
+        ["exe", "cmd", "bat"]
+          .iter()
+          .any(|x| e.eq_ignore_ascii_case(x))
+      })
   }
 }
 
