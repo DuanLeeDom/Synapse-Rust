@@ -199,7 +199,9 @@ cargo test --workspace               # the test suite
 ## Status
 
 > [!IMPORTANT]
-> Synapse (Rust) is a **port in progress** and does not yet match the original Pascal app. There are no prebuilt downloads in this repository yet, so build it from source.
+> Synapse (Rust) is a **port in progress** and does not yet match the original Pascal app.
+
+Prebuilt releases are produced by the Release workflow for Windows, Linux and macOS. Until a release is published, build it from source as shown above.
 
 Still to be ported:
 

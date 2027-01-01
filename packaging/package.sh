@@ -53,6 +53,8 @@ Name=Synapse
 Comment=Download and convert media
 Exec=synapse
 Icon=$ID
+TryExec=synapse
+Terminal=false
 Categories=AudioVideo;
 DESKTOP
 
@@ -75,6 +77,7 @@ if [[ -n "${APPIMAGETOOL:-}" ]]; then
   cp -r $ROOT build-pkg/AppDir
   cp $ROOT/usr/share/applications/$ID.desktop build-pkg/AppDir/
   cp $ICONS/hicolor/512x512/apps/$ID.png build-pkg/AppDir/
+  cp $ICONS/hicolor/512x512/apps/$ID.png build-pkg/AppDir/.DirIcon
   ln -s usr/bin/synapse build-pkg/AppDir/AppRun
   ARCH=x86_64 "$APPIMAGETOOL" --appimage-extract-and-run build-pkg/AppDir "dist/Synapse-$VERSION-linux-$ARCH.AppImage"
 fi

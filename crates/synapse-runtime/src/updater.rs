@@ -81,11 +81,16 @@ pub fn consultar_ultima_release(api_url: &str) -> Result<InfoAtualizacao, ErroAt
 /// Preferência fiel a `uupdatercore.pas:EscolherInstalador`, generalizada por SO.
 pub fn escolher_instalador(assets: &[ReleaseAsset], versao: &str) -> Option<ReleaseAsset> {
   let esperado = if cfg!(windows) {
-    format!("synapse_setup_v{versao}.exe")
+    format!("Synapse-{versao}-windows-x64-setup.exe")
   } else if cfg!(target_os = "macos") {
-    format!("synapse_setup_v{versao}.dmg")
+    let arch = if std::env::consts::ARCH == "aarch64" {
+      "arm64"
+    } else {
+      "x86_64"
+    };
+    format!("Synapse-{versao}-macos-{arch}.dmg")
   } else {
-    format!("synapse_setup_v{versao}.AppImage")
+    format!("Synapse-{versao}-linux-x86_64.AppImage")
   };
   if let Some(a) = assets
     .iter()
