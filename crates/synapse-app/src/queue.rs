@@ -40,6 +40,13 @@ pub enum Status {
   Falhou,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct TamanhoInfo {
+  pub origem_bytes: Option<u64>,
+  pub origem_aproximado: bool,
+  pub duracao_seg: Option<f64>,
+}
+
 pub struct Item {
   pub id: u64,
   pub opcoes: DownloadOpcoes,
@@ -47,6 +54,8 @@ pub struct Item {
   preview: Preview,
   /// Título e dados da origem, informados pelo yt-dlp.
   info: Arc<OnceLock<(String, String)>>,
+  /// Tamanhos e duração estimados (preenchidos pela análise/prévia).
+  tamanho: Arc<OnceLock<TamanhoInfo>>,
   erro: String,
   fase: u8,
   detalhes: bool,
@@ -118,7 +127,7 @@ impl App {
       return;
     }
     let previa = self.extrair_previa_analise(&url);
-    self.adicionar_item_com_previa(o, previa.0, previa.1, previa.2);
+    self.adicionar_item_com_previa(o, previa.0, previa.1, previa.2, previa.3);
     self.download.url.clear();
     self.url_texto.clear();
     self.analise.limpar();
@@ -128,12 +137,25 @@ impl App {
   fn extrair_previa_analise(
     &mut self,
     url: &str,
-  ) -> (Option<(String, String)>, Option<Preview>, Option<Preview>) {
-    let info = self
+  ) -> (
+    Option<(String, String)>,
+    Option<Preview>,
+    Option<Preview>,
+    Option<TamanhoInfo>,
+  ) {
+    let meta = self
       .analise
       .resultado(url)
-      .and_then(|r| r.meta.as_ref())
-      .map(crate::analise::Metadados::resumo_origem);
+      .and_then(|r| r.meta.as_ref());
+    let info = meta.map(crate::analise::Metadados::resumo_origem);
+    let tamanho = meta.map(|m| {
+      let est = crate::analise::estimar_tamanhos(Some(m), &self.analise.opcoes_efetivas(url, &self.download));
+      TamanhoInfo {
+        origem_bytes: est.origem_bytes,
+        origem_aproximado: est.origem_aproximado,
+        duracao_seg: m.duration,
+      }
+    });
     let miniatura = match self.analise.miniatura.remove(url) {
       Some(p @ Preview::Ready(_)) => Some(p),
       _ => None,
@@ -142,7 +164,7 @@ impl App {
       Some(p @ Preview::Ready(_)) => Some(p),
       _ => None,
     };
-    (info, miniatura, favicon)
+    (info, miniatura, favicon, tamanho)
   }
 
   /// Insere um item já validado/harmonizado na fila, reutilizando metadados e texturas
@@ -153,6 +175,7 @@ impl App {
     info_inicial: Option<(String, String)>,
     miniatura_inicial: Option<Preview>,
     favicon_inicial: Option<Preview>,
+    tamanho_inicial: Option<TamanhoInfo>,
   ) {
     self.aviso.clear();
     self.fila.proximo_id += 1;
@@ -167,12 +190,17 @@ impl App {
     };
     let precisa_miniatura = miniatura_inicial.is_none() || !ja_tem_info;
     let precisa_favicon = favicon_inicial.is_none();
+    let tamanho = Arc::new(OnceLock::new());
+    if let Some(t) = tamanho_inicial {
+      let _ = tamanho.set(t);
+    }
     self.fila.itens.push(Item {
       id,
       opcoes: o,
       status: Status::Pendente,
       preview: miniatura_inicial.unwrap_or(Preview::Loading),
       info,
+      tamanho,
       erro: String::new(),
       fase: 0,
       detalhes: false,
@@ -226,7 +254,7 @@ impl App {
         continue;
       }
       let previa = self.extrair_previa_analise(url);
-      self.adicionar_item_com_previa(o, previa.0, previa.1, previa.2);
+      self.adicionar_item_com_previa(o, previa.0, previa.1, previa.2, previa.3);
       adicionados += 1;
     }
     if !falhas_validacao.is_empty() {
@@ -365,15 +393,15 @@ impl App {
       if let Some(ytdlp) = ytdlp {
         let tx = self.fila.preview_tx.clone();
         let media_url = url.clone();
-        let info = self
+        let (info, tamanho) = self
           .fila
           .itens
           .iter()
           .find(|item| item.id == id)
-          .map(|item| Arc::clone(&item.info))
-          .unwrap_or_default();
+          .map(|item| (Arc::clone(&item.info), Arc::clone(&item.tamanho)))
+          .unwrap_or_else(|| (Arc::new(OnceLock::new()), Arc::new(OnceLock::new())));
         thread::spawn(move || {
-          let resultado = baixar_preview(ytdlp, &media_url, cookies, &info);
+          let resultado = baixar_preview(ytdlp, &media_url, cookies, &info, &tamanho);
           let _ = tx.send((id, request_id, Recurso::Miniatura, resultado));
         });
       } else if let Some(item) = self.fila.itens.iter_mut().find(|item| item.id == id) {
@@ -530,6 +558,7 @@ fn baixar_preview(
   url: &str,
   cookies: Vec<String>,
   info: &OnceLock<(String, String)>,
+  tamanho: &OnceLock<TamanhoInfo>,
 ) -> Result<Vec<u8>, String> {
   let saida = comando_preview(ytdlp, url, cookies)
     .output()
@@ -540,6 +569,11 @@ fn baixar_preview(
     Err(e) => return Err(format!("yt-dlp retornou metadados inválidos para a prévia: {e}")),
   };
   let _ = info.set(meta.resumo_origem());
+  let _ = tamanho.set(TamanhoInfo {
+    origem_bytes: meta.tamanho_bytes.or(meta.tamanho_aproximado_bytes),
+    origem_aproximado: meta.tamanho_bytes.is_none() && meta.tamanho_aproximado_bytes.is_some(),
+    duracao_seg: meta.duration,
+  });
   if !saida.status.success() {
     return Err(erro_previa_ytdlp(&saida.stderr));
   }
@@ -1017,6 +1051,23 @@ fn etapas(ui: &mut Ui, t: &Tokens, converte: bool, fase: u8, atual: Option<&anda
 }
 
 /// Item compacto: essencial sempre visível, técnico sob demanda.
+fn fmt_tamanho(bytes: Option<u64>, aproximado: bool) -> String {
+  match bytes {
+    Some(b) if aproximado => format!("~{}", crate::imagens::formatar_tamanho(b)),
+    Some(b) => crate::imagens::formatar_tamanho(b),
+    None => "Desconhecido".into(),
+  }
+}
+
+fn texto_tempo(and: &andamento::Andamento) -> Option<String> {
+  let seg = and.restante_segundos?;
+  let mut partes = vec![format!("falta {}", andamento::formatar_eta(seg))];
+  if let Some(hora) = andamento::hora_local_daqui(seg) {
+    partes.push(format!("termina às {hora}"));
+  }
+  Some(partes.join(" · "))
+}
+
 fn linha(
   ui: &mut Ui,
   t: &Tokens,
@@ -1032,6 +1083,7 @@ fn linha(
     preview,
     favicon,
     info,
+    tamanho,
     erro,
     fase,
     detalhes,
@@ -1051,6 +1103,13 @@ fn linha(
   } else {
     titulo
   };
+  let tamanho_info = tamanho.get().cloned();
+  let estimativa = crate::analise::estimar_tamanhos_dados(
+    tamanho_info.as_ref().and_then(|t| t.origem_bytes),
+    tamanho_info.as_ref().is_some_and(|t| t.origem_aproximado),
+    tamanho_info.as_ref().and_then(|t| t.duracao_seg),
+    o,
+  );
 
   ui.horizontal(|ui| {
     ui.dnd_drag_source(egui::Id::new(("fila_arrastar", *id)), *id, |ui| {
@@ -1121,21 +1180,29 @@ fn linha(
 
       let video = o.modo_conteudo == ModoConteudo::Video;
       let ffmpeg = o.exige_ffmpeg();
-      let formato = if ffmpeg {
-        container(o.container).rotulo
+      let formato = if o.modo_perfil() {
+        format!("{} · .{}", o.perfil_editor_nome(), o.extensao_final())
+      } else if ffmpeg {
+        container(o.container).rotulo.to_string()
       } else {
-        "Formato original"
+        "Formato original".to_string()
       };
-      let resolucao_saida = match o.resolucao {
-        _ if !video => "Somente áudio".to_string(),
-        EscolhaResolucao::Original => "Resolução original".to_string(),
-        EscolhaResolucao::Predefinida => resolucao(o.indice_res).rotulo.to_string(),
-        EscolhaResolucao::Personalizada => format!("{}×{}", o.largura, o.altura),
+      let resolucao_saida = if o.modo_perfil() {
+        o.perfil_formato_caption()
+      } else {
+        match o.resolucao {
+          _ if !video => "Somente áudio".to_string(),
+          EscolhaResolucao::Original => "Resolução original".to_string(),
+          EscolhaResolucao::Predefinida => resolucao(o.indice_res).rotulo.to_string(),
+          EscolhaResolucao::Personalizada => format!("{}×{}", o.largura, o.altura),
+        }
       };
       let por_taxa = video
         && o.modo_qualidade_video == ModoQualidadeVideo::TaxaBits
         && codec_video(o.codec_video).aceita_taxa_bits;
-      let qualidade = if !ffmpeg {
+      let qualidade = if o.modo_perfil() {
+        o.perfil_audio_ref().caption.to_string()
+      } else if !ffmpeg {
         "Qualidade original".to_string()
       } else if por_taxa {
         format!("{} kbps", o.taxa_bits_video)
@@ -1150,6 +1217,34 @@ fn linha(
         ui.label(format!("{formato}  •  {resolucao_saida}  •  {qualidade}"));
         if !origem.is_empty() {
           ui.weak(format!("Origem: {origem}"));
+        }
+      });
+      ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.weak("Tamanho origem:");
+        ui.label(egui::RichText::new(fmt_tamanho(estimativa.origem_bytes, estimativa.origem_aproximado)).small());
+        ui.weak("\u{00b7}");
+        ui.weak("Final (estimado):");
+        ui.label(egui::RichText::new(fmt_tamanho(estimativa.final_bytes, estimativa.final_aproximado)).small());
+        if !estimativa.observacao.is_empty() && estimativa.final_bytes.is_none() {
+          ui.weak(format!("({})", estimativa.observacao));
+        }
+        if *status == Status::Baixando {
+          if let Some(tempo) = texto_tempo(atual) {
+            ui.weak("\u{00b7}");
+            ui.label(egui::RichText::new(tempo).small().color(t.warn));
+          } else if let Some(seg) = estimativa
+            .final_bytes
+            .zip(atual.velocidade_bps)
+            .and_then(|(bytes, bps)| if bps > 0.0 { Some((bytes as f64 / bps) as u64) } else { None })
+          {
+            let mut partes = vec![format!("~falta {}", andamento::formatar_eta(seg))];
+            if let Some(hora) = andamento::hora_local_daqui(seg) { partes.push(format!("termina \u{00e0}s {hora}")); }
+            ui.weak("\u{00b7}");
+            ui.label(egui::RichText::new(partes.join(" \u{00b7} ")).small().weak());
+          } else if let Some(bps) = atual.velocidade_bps {
+            if bps > 0.0 { ui.weak("\u{00b7}"); ui.label(egui::RichText::new(format!("{:.0} KiB/s", bps/1024.0)).small().weak()); }
+          }
         }
       });
       ui.horizontal(|ui| {
@@ -1188,7 +1283,12 @@ fn linha(
           ui.end_row();
         };
         campo("Link", o.url.clone());
-        if o.exige_ffmpeg() {
+        if o.modo_perfil() {
+          campo("Editor", o.perfil_editor_nome());
+          campo("Formato do perfil", o.perfil_formato_caption());
+          campo("Áudio do perfil", o.perfil_audio_ref().caption.to_string());
+          campo("Extensão", format!(".{}", o.extensao_final()));
+        } else if o.exige_ffmpeg() {
           campo("Contêiner", container(o.container).rotulo.into());
           if o.modo_conteudo == ModoConteudo::Video {
             campo("Codec de vídeo", codec_video(o.codec_video).rotulo.into());
@@ -1249,6 +1349,98 @@ pub fn painel(app: &mut App, ui: &mut Ui, t: &Tokens) {
         app.fila.itens.retain(|i| i.status != Status::Feito);
       }
     });
+
+    // Resumo total da fila (tamanhos/ETA estimados).
+    {
+      let mut origem_total: u64 = 0;
+      let mut origem_algum = false;
+      let mut origem_aprox = false;
+      let mut final_total: u64 = 0;
+      let mut final_algum = false;
+      let mut final_aprox = true;
+      let mut pendentes_n = 0usize;
+      let mut baixando_n = 0usize;
+      let mut concluidos_n = 0usize;
+      let mut restante_bytes_ativo: Option<u64> = None;
+      for item in &app.fila.itens {
+        let est = crate::analise::estimar_tamanhos_dados(
+          item.tamanho.get().and_then(|x| x.origem_bytes),
+          item.tamanho.get().is_some_and(|x| x.origem_aproximado),
+          item.tamanho.get().and_then(|x| x.duracao_seg),
+          &item.opcoes,
+        );
+        if let Some(b) = est.origem_bytes { origem_total = origem_total.saturating_add(b); origem_algum = true; origem_aprox |= est.origem_aproximado; }
+        if let Some(b) = est.final_bytes { final_total = final_total.saturating_add(b); final_algum = true; final_aprox |= est.final_aproximado; } else { final_aprox = true; }
+        match item.status {
+          Status::Pendente => pendentes_n += 1,
+          Status::Baixando => {
+            baixando_n += 1;
+            if let Some(b) = est.final_bytes {
+              let frac = atual.fracao.unwrap_or(0.0).clamp(0.0, 1.0) as f64;
+              restante_bytes_ativo = Some(((b as f64) * (1.0 - frac)).max(0.0) as u64);
+            }
+          }
+          Status::Feito => concluidos_n += 1,
+          Status::Falhou => {}
+        }
+      }
+      ui.add_space(6.0);
+      ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.weak(format!("Pendentes: {pendentes_n}"));
+        ui.weak("·");
+        ui.weak(format!("Baixando: {baixando_n}"));
+        ui.weak("·");
+        ui.weak(format!("Concluídos: {concluidos_n}"));
+        ui.weak("·");
+        ui.weak(format!("Origem total: {}", fmt_tamanho(origem_algum.then_some(origem_total), origem_aprox)));
+        ui.weak("·");
+        ui.weak(format!("Final total (estimado): {}", fmt_tamanho(final_algum.then_some(final_total), final_aprox)));
+      });
+      // ETA total aproximado: restante do ativo + final estimado dos pendentes, dividido pela velocidade atual.
+      if baixando_n > 0 || pendentes_n > 0 {
+        let mut restante_bytes_total: Option<u64> = restante_bytes_ativo;
+        if pendentes_n > 0 {
+          // soma apenas pendentes
+          let mut pend_bytes: u64 = 0;
+          let mut pend_algum = false;
+          for item in app.fila.itens.iter().filter(|i| i.status == Status::Pendente) {
+            let est = crate::analise::estimar_tamanhos_dados(
+              item.tamanho.get().and_then(|x| x.origem_bytes),
+              item.tamanho.get().is_some_and(|x| x.origem_aproximado),
+              item.tamanho.get().and_then(|x| x.duracao_seg),
+              &item.opcoes,
+            );
+            if let Some(b) = est.final_bytes.or(est.origem_bytes) { pend_bytes = pend_bytes.saturating_add(b); pend_algum = true; }
+          }
+          if pend_algum {
+            restante_bytes_total = Some(restante_bytes_total.unwrap_or(0).saturating_add(pend_bytes));
+          } else {
+            restante_bytes_total = None;
+          }
+        }
+        let eta_txt = if let Some(seg) = atual.restante_segundos {
+          // para o item ativo temos ETA direta; total só se não houver pendentes
+          if pendentes_n == 0 {
+            let mut t = format!("~{}", andamento::formatar_eta(seg));
+            if let Some(h) = andamento::hora_local_daqui(seg) { t.push_str(&format!(" (termina \u{00e0}s {h})")); }
+            Some(t)
+          } else if let (Some(rb), Some(bps)) = (restante_bytes_total, atual.velocidade_bps) {
+            if bps > 0.0 { let seg = (rb as f64 / bps) as u64; let mut t = format!("~{}", andamento::formatar_eta(seg)); if let Some(h)=andamento::hora_local_daqui(seg){t.push_str(&format!(" (termina \u{00e0}s {h})"));} Some(t) } else { None }
+          } else { None }
+        } else if let (Some(rb), Some(bps)) = (restante_bytes_total, atual.velocidade_bps) {
+          if bps > 0.0 { let seg = (rb as f64 / bps) as u64; let mut t = format!("~{}", andamento::formatar_eta(seg)); if let Some(h)=andamento::hora_local_daqui(seg){t.push_str(&format!(" (termina \u{00e0}s {h})"));} Some(t) } else { None }
+        } else {
+          None
+        };
+        if let Some(eta_txt) = eta_txt {
+          ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.label(egui::RichText::new(format!("Tempo restante total (estimado): {eta_txt}")).small().color(t.warn));
+          });
+        }
+      }
+    }
 
     if let Some(id) = app.fila.editando {
       ui.add_space(4.0);

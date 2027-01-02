@@ -1,8 +1,11 @@
-use std::path::PathBuf;
+﻿use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
+use crate::andamento;
+
 use eframe::egui::{
-  self, Align2, CornerRadius, FontFamily, FontId, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
+  self, Align2, Color32, CornerRadius, FontFamily, FontId, Rect, Sense, Stroke, StrokeKind, Ui,
+  pos2, vec2,
 };
 use synapse_core::catalog::{self, CodecAudio, CodecVideo, Container};
 use synapse_core::deps::Dependencia;
@@ -15,7 +18,7 @@ use synapse_core::video_proc;
 
 use crate::theme::{self, Acento, Tokens, fam_bold, fam_medium, fam_semibold};
 use crate::widgets::{self, ButtonStyle, Icon, Tone};
-use crate::{Aba, App, ModoVisao, SecaoPrefs};
+use crate::{Aba, App, SecaoPrefs};
 
 pub fn render_top_bar(app: &mut App, ctx: &egui::Context, t: &Tokens) {
   let frame = egui::Frame::new()
@@ -990,6 +993,49 @@ fn render_item_analise(
     });
 }
 
+/// Categoria de licenciamento do editor: separa projetos open source de softwares
+/// comerciais com edição gratuita ou licença paga (que limitam codecs e contêineres).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LicencaEditor {
+  ComercialFree,
+  ComercialPaga,
+  OpenSource,
+  Utilitario,
+}
+
+fn licenca_editor(p: &video_proc::PerfilEdicao) -> LicencaEditor {
+  match p.id {
+    "davinci_free" | "lightworks_free" => LicencaEditor::ComercialFree,
+    "davinci_studio" | "lightworks" | "premiere_pro" | "filmcraft" => LicencaEditor::ComercialPaga,
+    "personalizado" | "arquivo" | "web" => LicencaEditor::Utilitario,
+    _ => LicencaEditor::OpenSource,
+  }
+}
+
+fn categoria_editor(p: &video_proc::PerfilEdicao) -> &'static str {
+  match licenca_editor(p) {
+    LicencaEditor::ComercialFree => "comercial · edição gratuita",
+    LicencaEditor::ComercialPaga => "comercial · licença paga",
+    LicencaEditor::OpenSource => "open source",
+    LicencaEditor::Utilitario => "perfil utilitário",
+  }
+}
+
+fn nota_licenca_editor(p: &video_proc::PerfilEdicao) -> &'static str {
+  match licenca_editor(p) {
+    LicencaEditor::ComercialPaga => {
+      "Licença paga: codecs e contêineres completos, sem restrições de royalties."
+    }
+    LicencaEditor::ComercialFree => "Edição gratuita de software comercial: formatos sujeitos a royalties (MP4/H.264 e MP3 no Linux Free) não estão disponíveis; use MOV com ProRes/DNxHR e WAV/AAC.",
+    LicencaEditor::OpenSource => {
+      "Projeto open source: codecs e contêineres livres, sem restrições de licença."
+    }
+    LicencaEditor::Utilitario => {
+      "Perfil de destino utilitário, sem vínculo com licença de editor."
+    }
+  }
+}
+
 fn view_download(app: &mut App, ui: &mut Ui, t: &Tokens) {
   let pasta_abrir = app.download.pasta.clone();
   page_header(
@@ -1148,11 +1194,14 @@ fn view_download(app: &mut App, ui: &mut Ui, t: &Tokens) {
     // Card 2: Método, Conteúdo e Formatos
     widgets::card(ui, t, |ui| {
       let somente_ytdlp = app.download.metodo == MetodoDownload::YtDlp;
+      let modo_perfil = app.download.modo_perfil();
       widgets::card_title(
         ui,
         t,
         "Método e formato",
-        Some(if somente_ytdlp {
+        Some(if modo_perfil {
+          "Selecione o editor, o formato do perfil e a opção de áudio."
+        } else if somente_ytdlp {
           "Escolha formatos disponíveis na origem; não há recodificação neste método."
         } else {
           "Configure o fluxo de saída e os codecs."
@@ -1170,8 +1219,121 @@ fn view_download(app: &mut App, ui: &mut Ui, t: &Tokens) {
         &[
           (MetodoDownload::YtDlp, "Somente yt-dlp"),
           (MetodoDownload::YtDlpFfmpeg, "yt-dlp + FFmpeg"),
+          (MetodoDownload::PerfilEditor, "Perfil de editor"),
         ],
       );
+      app.download.harmonizar();
+
+      if modo_perfil {
+        ui.add_space(10.0);
+        let perfis = video_proc::perfis();
+        let editores: Vec<(usize, String)> = perfis
+          .iter()
+          .enumerate()
+          .map(|(i, p)| (i, format!("{} · {}", p.nome, categoria_editor(p))))
+          .collect();
+        let editor_antes = app.download.perfil_editor;
+        widgets::combo_field(
+          ui,
+          t,
+          "dl_perfil_editor",
+          "Editor de vídeo",
+          &mut app.download.perfil_editor,
+          &editores,
+        );
+        if app.download.perfil_editor != editor_antes {
+          app.download.perfil_formato = 0;
+          app.download.perfil_audio = 0;
+        }
+        app.download.harmonizar();
+        let p = &perfis[app.download.perfil_editor];
+
+        ui.add_space(6.0);
+        ui.label(
+          egui::RichText::new(p.obs)
+            .font(FontId::new(11.5, FontFamily::Proportional))
+            .color(t.muted),
+        );
+        ui.add_space(6.0);
+        ui.label(
+          egui::RichText::new(nota_licenca_editor(p))
+            .font(FontId::new(10.5, FontFamily::Proportional))
+            .color(t.faint),
+        );
+
+        ui.add_space(10.0);
+        let formatos: Vec<(usize, String)> = p
+          .formatos
+          .iter()
+          .enumerate()
+          .map(|(i, f)| (i, f.caption.to_string()))
+          .collect();
+        let formato_antes = app.download.perfil_formato;
+        widgets::combo_field(
+          ui,
+          t,
+          "dl_perfil_formato",
+          "Formato do perfil",
+          &mut app.download.perfil_formato,
+          &formatos,
+        );
+        if app.download.perfil_formato != formato_antes {
+          app.download.perfil_audio = 0;
+        }
+        app.download.harmonizar();
+        let f = &p.formatos[app.download.perfil_formato];
+
+        if !f.audios.is_empty() {
+          ui.add_space(8.0);
+          let audios: Vec<(usize, String)> = f
+            .audios
+            .iter()
+            .enumerate()
+            .map(|(i, a)| (i, a.caption.to_string()))
+            .collect();
+          widgets::combo_field(
+            ui,
+            t,
+            "dl_perfil_audio",
+            "Opção de áudio",
+            &mut app.download.perfil_audio,
+            &audios,
+          );
+        }
+
+        ui.add_space(10.0);
+        ui.horizontal_wrapped(|ui| {
+          widgets::status_pill(ui, t, &format!("EXT: .{}", f.ext.trim_start_matches('.')), Tone::Accent);
+          widgets::status_pill(ui, t, &format!("MERGE: {}", f.merge_format), Tone::Neutral);
+          widgets::status_pill(ui, t, categoria_editor(p), Tone::Warn);
+          if f.somente_audio {
+            widgets::status_pill(ui, t, "SOMENTE ÁUDIO", Tone::Warn);
+          }
+        });
+
+        ui.add_space(10.0);
+        widgets::hud_label(ui, t, "Parâmetros FFmpeg do perfil");
+        ui.add_space(4.0);
+        widgets::card_compact(ui, t, t.sunken, |ui| {
+          let audio = app.download.perfil_audio_ref();
+          let comando = format!("{} {}", f.video_params, audio.params);
+          ui.horizontal(|ui| {
+            ui.label(
+              egui::RichText::new(comando.clone())
+                .font(FontId::new(12.0, FontFamily::Monospace))
+                .color(t.ink),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+              if widgets::icon_button(ui, t, Icon::Copy, false, 26.0, "Copiar parâmetros FFmpeg")
+                .clicked()
+              {
+                ui.ctx().copy_text(comando);
+              }
+            });
+          });
+        });
+        return;
+      }
 
       ui.add_space(10.0);
       widgets::hud_label(ui, t, "Conteúdo");
@@ -1454,7 +1616,8 @@ fn view_download(app: &mut App, ui: &mut Ui, t: &Tokens) {
     let faixa_v = catalog::faixa_video(app.download.codec_video);
     let faixa_a = catalog::faixa_audio(app.download.codec_audio);
     let aceita_br = catalog::codec_video(app.download.codec_video).aceita_taxa_bits;
-    if app.download.metodo == MetodoDownload::YtDlpFfmpeg
+    if !app.download.modo_perfil()
+      && app.download.metodo == MetodoDownload::YtDlpFfmpeg
       && ((faixa_v.is_some() && app.download.modo_conteudo == ModoConteudo::Video)
         || faixa_a.is_some()
         || aceita_br)
@@ -1760,6 +1923,7 @@ fn view_download(app: &mut App, ui: &mut Ui, t: &Tokens) {
       let metodo_str = match resumo_opcoes.metodo {
         MetodoDownload::YtDlp => "Somente yt-dlp",
         MetodoDownload::YtDlpFfmpeg => "yt-dlp + FFmpeg",
+        MetodoDownload::PerfilEditor => "Perfil de editor",
       };
       let formato_audio_original = resumo_opcoes.metodo == MetodoDownload::YtDlp
         && resumo_opcoes.modo_conteudo == ModoConteudo::Audio
@@ -1817,27 +1981,119 @@ fn view_download(app: &mut App, ui: &mut Ui, t: &Tokens) {
 
       widgets::kv_row(ui, t, "Método", metodo_str, false);
       ui.add_space(6.0);
-      widgets::kv_row(
-        ui,
-        t,
-        if formato_audio_original {
-          "Formato da fonte"
-        } else {
-          "Container"
-        },
-        cont_str,
-        true,
-      );
-      ui.add_space(6.0);
-      widgets::kv_row(ui, t, video_label, vid_str, false);
-      ui.add_space(6.0);
-      widgets::kv_row(ui, t, audio_label, aud_str, false);
-      ui.add_space(6.0);
-      widgets::kv_row(ui, t, "Resolução", &res_str, false);
-      ui.add_space(6.0);
-      widgets::kv_row(ui, t, "FPS", &fps_str, false);
+      if resumo_opcoes.modo_perfil() {
+        let f = resumo_opcoes.perfil_formato_ref();
+        let a = resumo_opcoes.perfil_audio_ref();
+        widgets::kv_row(ui, t, "Editor", &resumo_opcoes.perfil_editor_nome(), true);
+        ui.add_space(6.0);
+        widgets::kv_row(ui, t, "Formato do perfil", &f.caption, false);
+        ui.add_space(6.0);
+        widgets::kv_row(ui, t, "Áudio do perfil", a.caption, false);
+        ui.add_space(6.0);
+        widgets::kv_row(
+          ui,
+          t,
+          "Extensão",
+          &format!(".{}", resumo_opcoes.extensao_final()),
+          false,
+        );
+      } else {
+        widgets::kv_row(
+          ui,
+          t,
+          if formato_audio_original {
+            "Formato da fonte"
+          } else {
+            "Container"
+          },
+          cont_str,
+          true,
+        );
+        ui.add_space(6.0);
+        widgets::kv_row(ui, t, video_label, vid_str, false);
+        ui.add_space(6.0);
+        widgets::kv_row(ui, t, audio_label, aud_str, false);
+        ui.add_space(6.0);
+        widgets::kv_row(ui, t, "Resolução", &res_str, false);
+        ui.add_space(6.0);
+        widgets::kv_row(ui, t, "FPS", &fps_str, false);
+      }
       ui.add_space(6.0);
       widgets::kv_row(ui, t, "Cookies", cookies_str, app.cfg.usando_cookies());
+
+      // Tamanhos (origem/final estimado) e estimativa de tempo.
+      let (origem_bytes, origem_aprox, final_bytes, final_aprox, obs_tamanho, duracao_seg) = if !modo_lote && urls.len() == 1 {
+        let url_analise = &urls[0];
+        let meta = app.analise.resultado(url_analise).and_then(|r| r.meta.as_ref());
+        let est = crate::analise::estimar_tamanhos(meta, &resumo_opcoes);
+        let dur = meta.and_then(|m| m.duration);
+        (est.origem_bytes, est.origem_aproximado, est.final_bytes, est.final_aproximado, est.observacao, dur)
+      } else {
+        let mut origem: u64 = 0;
+        let mut origem_algum = false;
+        let mut origem_aprox = false;
+        let mut final_b: u64 = 0;
+        let mut final_algum = false;
+        let mut final_aprox = true;
+        let mut dur_total: f64 = 0.0;
+        let mut dur_algum = false;
+        for r in &app.analise.resultados {
+          if let Some(m) = r.meta.as_ref() {
+            let est = crate::analise::estimar_tamanhos(Some(m), &app.analise.opcoes_efetivas(&r.url, &app.download));
+            if let Some(b) = est.origem_bytes { origem = origem.saturating_add(b); origem_algum = true; origem_aprox |= est.origem_aproximado; }
+            if let Some(b) = est.final_bytes { final_b = final_b.saturating_add(b); final_algum = true; final_aprox |= est.final_aproximado; }
+            else { final_aprox = true; }
+            if let Some(d) = m.duration { dur_total += d; dur_algum = true; }
+          }
+        }
+        let obs = if !final_algum { "final varia (CRF/qualidade ou desconhecido)".to_string() } else if final_aprox { "estimativa parcial".to_string() } else { String::new() };
+        (origem_algum.then_some(origem), origem_aprox, final_algum.then_some(final_b), final_aprox, obs, dur_algum.then_some(dur_total))
+      };
+      let fmt_t = |b: Option<u64>, ap: bool| -> String {
+        match b {
+          Some(v) if ap => format!("~{}", crate::imagens::formatar_tamanho(v)),
+          Some(v) => crate::imagens::formatar_tamanho(v),
+          None => "Desconhecido".into(),
+        }
+      };
+      ui.add_space(6.0);
+      widgets::kv_row(ui, t, "Tamanho de origem", &fmt_t(origem_bytes, origem_aprox), false);
+      ui.add_space(6.0);
+      widgets::kv_row(ui, t, "Tamanho final (estimado)", &fmt_t(final_bytes, final_aprox), final_bytes.is_some());
+      if !obs_tamanho.is_empty() && final_bytes.is_none() {
+        ui.add_space(4.0);
+        ui.label(egui::RichText::new(&obs_tamanho).weak().small());
+      }
+      if let Some(dur) = duracao_seg {
+        if dur > 0.0 {
+          ui.add_space(6.0);
+          let dur_txt = andamento::formatar_eta(dur as u64);
+          widgets::kv_row(ui, t, "Duração da mídia", &dur_txt, false);
+        }
+      }
+      // Tempo restante/conclusão quando há download ativo.
+      if app.estado.ocupado {
+        if let Some(seg) = app.estado.andamento.restante_segundos {
+          ui.add_space(6.0);
+          let mut txt = format!("~{}", andamento::formatar_eta(seg));
+          if let Some(hora) = andamento::hora_local_daqui(seg) {
+            txt.push_str(&format!(" (termina às {hora})"));
+          }
+          widgets::kv_row(ui, t, "Tempo restante (atual)", &txt, true);
+        } else if let (Some(fb), Some(bps)) = (final_bytes, app.estado.andamento.velocidade_bps) {
+          if bps > 0.0 {
+            let frac = app.estado.andamento.fracao.unwrap_or(0.0) as f64;
+            let restante_bytes = (fb as f64 * (1.0 - frac)).max(0.0);
+            let seg = (restante_bytes / bps) as u64;
+            if seg > 0 {
+              ui.add_space(6.0);
+              let mut txt = format!("~{}", andamento::formatar_eta(seg));
+              if let Some(hora) = andamento::hora_local_daqui(seg) { txt.push_str(&format!(" (termina às {hora})")); }
+              widgets::kv_row(ui, t, "Tempo restante (estimado)", &txt, true);
+            }
+          }
+        }
+      }
 
       ui.add_space(16.0);
 
@@ -1959,364 +2215,520 @@ fn view_download(app: &mut App, ui: &mut Ui, t: &Tokens) {
 }
 
 fn view_pipeline(app: &mut App, ui: &mut Ui, t: &Tokens) {
+  let pasta_abrir = app.pipeline_pasta.clone();
   page_header(
     ui,
     t,
     "Media Pipeline",
-    "Perfis e parâmetros FFmpeg exatos otimizados para cada editor não linear.",
+    "Prepare vídeos e imagens em lote para migrar de editor sem retrabalho: formato certo, nomes preservados e sem sobrescrever.",
     |ui| {
-      ui.spacing_mut().item_spacing.x = 6.0;
-      if widgets::icon_button(
-        ui,
-        t,
-        Icon::List,
-        app.modo_pipeline == ModoVisao::Lista,
-        30.0,
-        "Visualização em lista",
-      )
-      .clicked()
-      {
-        app.modo_pipeline = ModoVisao::Lista;
+      ui.spacing_mut().item_spacing.x = 8.0;
+      if widgets::icon_button(ui, t, Icon::Folder, false, 30.0, "Abrir pasta de destino").clicked() {
+        let _ = open::that(&pasta_abrir);
       }
-      if widgets::icon_button(
-        ui,
-        t,
-        Icon::Grid,
-        app.modo_pipeline == ModoVisao::Grade,
-        30.0,
-        "Visualização em grade",
-      )
-      .clicked()
-      {
-        app.modo_pipeline = ModoVisao::Grade;
+      if widgets::icon_button(ui, t, Icon::Trash, false, 30.0, "Limpar lista").clicked() {
+        app.pipeline_itens.clear();
+        app.busca_pipeline.clear();
       }
-      ui.add_space(4.0);
-      ui.add_sized(
-        [220.0, 30.0],
-        egui::TextEdit::singleline(&mut app.busca_pipeline)
-          .hint_text("Buscar editor ou alias…")
-          .margin(egui::Margin::symmetric(10, 6)),
-      );
+      if widgets::action_button(ui, t, "+ Adicionar arquivos...", ButtonStyle::Primary, 152.0, 30.0).clicked()
+        && let Some(lista) = rfd::FileDialog::new()
+          .add_filter(
+            "Mídia (vídeo e imagem)",
+            &[
+              "mp4","mkv","mov","webm","avi","m4v","mpg","mpeg","ts","m2ts","mts","wmv","flv","3gp","ogv","mxf",
+              "png","jpg","jpeg","webp","bmp","tif","tiff","gif","avif","heic","heif","jxl","psd","psb","tga","ico","exr","hdr","dpx","svg","qoi","jp2","dds","ppm","pgm","pbm","pnm","pcx","xcf"
+            ],
+          )
+          .pick_files()
+      {
+        for p in lista {
+          if let Some(item) = crate::pipeline::ItemPipeline::novo(p.clone())
+            && !app.pipeline_itens.iter().any(|i| i.caminho == item.caminho)
+          {
+            app.pipeline_itens.push(item);
+          }
+        }
+      }
     },
   );
 
-  let perfis = video_proc::perfis();
-  let query = app.busca_pipeline.trim().to_ascii_lowercase();
-  let filtrados: Vec<(usize, &video_proc::PerfilEdicao)> = perfis
-    .iter()
-    .enumerate()
-    .filter(|(_, p)| {
-      query.is_empty()
-        || p.nome.to_ascii_lowercase().contains(&query)
-        || p.alias.to_ascii_lowercase().contains(&query)
-        || p.obs.to_ascii_lowercase().contains(&query)
-    })
-    .collect();
+  app.download.harmonizar();
 
-  ui.horizontal(|ui| {
-    widgets::hud_label(
-      ui,
-      t,
-      &format!("Editores disponíveis ({})", filtrados.len()),
-    );
-  });
-  ui.add_space(6.0);
+  let avail = ui.available_width();
+  let two_col = avail >= 860.0;
+  let gap = 16.0;
+  let left_w = if two_col { (avail - gap) * 0.62 } else { avail };
+  let right_w = if two_col { avail - gap - left_w } else { avail };
+  let viewport_h = ui.ctx().screen_rect().height();
+  let queue_h = if two_col { (viewport_h - 290.0).clamp(320.0, 680.0) } else { 380.0 };
 
-  if app.modo_pipeline == ModoVisao::Grade {
-    let avail = ui.available_width();
-    let cols = if avail >= 960.0 {
-      3
-    } else if avail >= 620.0 {
-      2
-    } else {
-      1
-    };
-    let gap = 12.0;
-    let card_w = ((avail - gap * (cols as f32 - 1.0)) / cols as f32)
-      .floor()
-      .max(220.0);
+  let draw_left = |ui: &mut Ui, app: &mut App| {
+    widgets::card(ui, t, |ui| {
+      let total = app.pipeline_itens.len();
+      let filtro_ativo = !app.busca_pipeline.trim().is_empty();
+      let filtrados: Vec<usize> = app
+        .pipeline_itens
+        .iter()
+        .enumerate()
+        .filter(|(_, it)| {
+          if !filtro_ativo { return true; }
+          crate::imagens::corresponde_busca(&it.caminho, &app.busca_pipeline)
+            || it.tipo.rotulo().to_ascii_lowercase().contains(&app.busca_pipeline.trim().to_ascii_lowercase())
+        })
+        .map(|(i, _)| i)
+        .collect();
+      let videos = app.pipeline_itens.iter().filter(|i| i.tipo == crate::pipeline::TipoMidiaPipeline::Video).count();
+      let imagens = app.pipeline_itens.iter().filter(|i| i.tipo == crate::pipeline::TipoMidiaPipeline::Imagem).count();
+      let selecionados = app.pipeline_itens.iter().filter(|i| i.selecionado).count();
 
-    for row in filtrados.chunks(cols) {
       ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = gap;
-        for &(idx, p) in row {
-          let selected = app.perfil_editor == idx;
-          let (rect, resp) = ui.allocate_exact_size(vec2(card_w, 96.0), Sense::click());
-          if resp.clicked() {
-            app.perfil_editor = idx;
-            app.formato_perfil = 0;
+        widgets::card_title(ui, t, "Fila de mídia", None);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+          ui.spacing_mut().item_spacing.x = 4.0;
+          if botao_modo_grade(ui, t, "4x", app.modo_pipeline == crate::ModoVisao::Grade, 26.0, "Visualização em grade").clicked() {
+            app.modo_pipeline = crate::ModoVisao::Grade;
           }
-          let fill = if selected {
-            t.selected
-          } else if resp.hovered() {
-            t.hover
-          } else {
-            t.surface
-          };
-          let border = if selected {
-            t.accent
-          } else if resp.hovered() {
-            t.hover_border
-          } else {
-            t.line
-          };
-          ui.painter().rect_filled(rect, CornerRadius::ZERO, fill);
-          ui.painter().rect_stroke(
-            rect,
-            CornerRadius::ZERO,
-            Stroke::new(1.0_f32, border),
-            StrokeKind::Inside,
-          );
-          if selected {
-            widgets::paint_underline(ui.painter(), rect, t.accent);
+          if widgets::icon_button(ui, t, Icon::List, app.modo_pipeline == crate::ModoVisao::Lista, 26.0, "Visualização em lista").clicked() {
+            app.modo_pipeline = crate::ModoVisao::Lista;
           }
+          ui.add_space(6.0);
+          let pill = if filtro_ativo { format!("{}/{total} ITENS", filtrados.len()) } else { format!("{total} ITENS") };
+          widgets::status_pill(ui, t, &pill, if total == 0 { Tone::Neutral } else { Tone::Accent });
+        });
+      });
 
-          let inner = rect.shrink(14.0);
-          ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
-            ui.horizontal(|ui| {
-              widgets::editor_monogram(ui, t, p.nome, idx, 42.0);
-              ui.add_space(4.0);
-              ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                ui.horizontal(|ui| {
-                  ui.label(
-                    egui::RichText::new(p.nome)
-                      .font(FontId::new(13.5, fam_bold()))
-                      .color(t.ink_strong),
-                  );
-                });
-                ui.label(
-                  egui::RichText::new(p.alias)
-                    .font(FontId::new(11.5, fam_medium()))
-                    .color(if selected { t.accent_ink } else { t.muted }),
-                );
-              });
-            });
+      ui.add_space(6.0);
+      ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        widgets::status_pill(ui, t, &format!("{videos} vídeo(s)"), Tone::Neutral);
+        widgets::status_pill(ui, t, &format!("{imagens} imagem(ns)"), Tone::Neutral);
+        widgets::status_pill(ui, t, &format!("{selecionados} selecionado(s)"), if selecionados > 0 { Tone::Good } else { Tone::Warn });
+        if total > 0 {
+          ui.add_space(4.0);
+          if widgets::action_button(ui, t, "Marcar tudo", ButtonStyle::Subtle, 80.0, 22.0).clicked() {
+            for it in &mut app.pipeline_itens { it.selecionado = true; }
+          }
+          if widgets::action_button(ui, t, "Desmarcar", ButtonStyle::Subtle, 72.0, 22.0).clicked() {
+            for it in &mut app.pipeline_itens { it.selecionado = false; }
+          }
+        }
+      });
+
+      ui.add_space(8.0);
+      if total > 0 {
+        ui.horizontal(|ui| {
+          let tem_busca = !app.busca_pipeline.is_empty();
+          let clear_w = if tem_busca { 30.0 } else { 0.0 };
+          let input_w = (ui.available_width() - if tem_busca { clear_w + 6.0 } else { 0.0 }).max(120.0);
+          ui.add_sized([input_w, 28.0], egui::TextEdit::singleline(&mut app.busca_pipeline).hint_text("Filtrar por nome, pasta ou tipo...").margin(egui::Margin::symmetric(10, 5)));
+          if tem_busca && widgets::icon_button(ui, t, Icon::Close, false, 28.0, "Limpar busca").clicked() {
+            app.busca_pipeline.clear();
+          }
+        });
+        ui.add_space(8.0);
+      }
+
+      if total == 0 {
+        let drop_h = queue_h.clamp(220.0, 340.0);
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), drop_h), Sense::hover());
+        ui.painter().rect_filled(rect, CornerRadius::ZERO, t.sunken);
+        ui.painter().rect_stroke(rect, CornerRadius::ZERO, Stroke::new(1.0_f32, t.line_strong), StrokeKind::Inside);
+        let video_rect = Rect::from_center_size(pos2(rect.center().x - 18.0, rect.center().y - 32.0), vec2(34.0, 34.0));
+        let image_rect = Rect::from_center_size(pos2(rect.center().x + 18.0, rect.center().y - 20.0), vec2(30.0, 30.0));
+        widgets::paint_icon(ui.painter(), video_rect, Icon::Video, t.faint);
+        widgets::paint_icon(ui.painter(), image_rect, Icon::Image, t.faint);
+        ui.painter().text(pos2(rect.center().x, rect.center().y + 10.0), Align2::CENTER_CENTER, "Arraste vídeos e imagens para esta janela", FontId::new(13.5, fam_semibold()), t.ink);
+        ui.painter().text(pos2(rect.center().x, rect.center().y + 30.0), Align2::CENTER_CENTER, "ou clique em \"+ Adicionar arquivos...\" para montar o lote.", FontId::new(12.0, FontFamily::Proportional), t.muted);
+        ui.painter().text(pos2(rect.center().x, rect.center().y + 50.0), Align2::CENTER_CENTER, "Os nomes originais são preservados e nada é sobrescrito.", FontId::new(11.0, FontFamily::Proportional), t.faint);
+      } else if filtrados.is_empty() {
+        egui::Frame::new().fill(t.sunken).stroke(t.hairline()).corner_radius(CornerRadius::ZERO).inner_margin(egui::Margin::symmetric(14, 28)).show(ui, |ui| {
+          ui.set_width(ui.available_width());
+          ui.vertical_centered(|ui| {
+            ui.label(egui::RichText::new("Nenhum arquivo corresponde à busca.").font(FontId::new(12.5, fam_medium())).color(t.muted));
             ui.add_space(6.0);
-            ui.horizontal(|ui| {
-              ui.label(
-                egui::RichText::new(format!("{} formatos", p.formatos.len()))
-                  .font(FontId::new(11.0, FontFamily::Monospace))
-                  .color(t.faint),
-              );
-              if p.is_studio {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                  ui.label(
-                    egui::RichText::new("STUDIO")
-                      .font(FontId::new(10.0, fam_semibold()))
-                      .color(t.accent_ink),
-                  );
+            if widgets::action_button(ui, t, "Limpar filtro", ButtonStyle::Secondary, 110.0, 26.0).clicked() { app.busca_pipeline.clear(); }
+          });
+        });
+      } else {
+        let mut remover: Option<usize> = None;
+        let mut toggle: Option<usize> = None;
+        let mut novo_formato_img: Option<(usize, Option<String>)> = None;
+        let mut novo_formato_video: Option<(usize, Option<usize>, Option<usize>)> = None;
+        let perfis = video_proc::perfis();
+        let pidx = app.download.perfil_editor.min(perfis.len().saturating_sub(1));
+        let perfil = &perfis[pidx];
+        let formato_padrao_img = image_formats::normalizar_chave(&app.pipeline_formato_imagem);
+        let formato_padrao_img_ext = image_formats::extensao_de(&formato_padrao_img).to_ascii_uppercase();
+
+        egui::Frame::new().fill(t.sunken).stroke(t.hairline()).corner_radius(CornerRadius::ZERO).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
+          ui.set_width(ui.available_width());
+          egui::ScrollArea::vertical().id_salt("pipeline_queue_scroll").auto_shrink([false, false]).min_scrolled_height(queue_h).max_height(queue_h).show(ui, |ui| {
+            let inner_w = (ui.available_width() - 8.0).max(160.0);
+            let is_grid = app.modo_pipeline == crate::ModoVisao::Grade;
+            let cols = if is_grid { if inner_w >= 560.0 { 4 } else if inner_w >= 400.0 { 3 } else if inner_w >= 260.0 { 2 } else { 1 } } else { 1 };
+
+            if !is_grid {
+              ui.spacing_mut().item_spacing.y = 8.0;
+              for &idx in &filtrados {
+                let item = &app.pipeline_itens[idx];
+                let path = item.caminho.clone();
+                let name = crate::pipeline::nome_arquivo(&path);
+                let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_uppercase();
+                let full_path = path.display().to_string();
+                let is_video = item.tipo == crate::pipeline::TipoMidiaPipeline::Video;
+                let selecionado = item.selecionado;
+                let override_img = item.formato_imagem.clone();
+                let override_vf = item.formato_video;
+                let override_va = item.audio_video;
+
+                egui::Frame::new().fill(if selecionado { t.surface } else { theme::tint(t.surface, 0.72) }).stroke(if selecionado { t.hairline() } else { Stroke::new(1.0_f32, t.line) }).corner_radius(CornerRadius::ZERO).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+                  ui.set_width((inner_w - 20.0).max(120.0));
+                  ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    let thumb = vec2(72.0, 72.0);
+                    if is_video {
+                      let entrada_v = app.cache_videos_pipeline.obter(&path);
+                      miniatura_video_pipeline(ui, t, entrada_v, thumb);
+                    } else {
+                      let entrada = app.cache_imagens.obter(&path);
+                      miniatura_imagem_fila(ui, t, entrada, thumb, true);
+                    }
+
+                    ui.vertical(|ui| {
+                      ui.spacing_mut().item_spacing.y = 5.0;
+                      ui.horizontal(|ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                          if widgets::icon_button(ui, t, Icon::Close, false, 24.0, "Remover da fila").clicked() { remover = Some(idx); }
+                          ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            let mut chk = selecionado;
+                            if ui.checkbox(&mut chk, "").on_hover_text("Selecionar este arquivo para processamento").changed() { toggle = Some(idx); }
+                            ui.add(egui::Label::new(egui::RichText::new(&name).font(FontId::new(13.0, fam_semibold())).color(if selecionado { t.ink_strong } else { t.muted })).truncate()).on_hover_text(&full_path);
+                          });
+                        });
+                      });
+
+                      ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        widgets::status_pill(ui, t, item.tipo.rotulo(), if is_video { Tone::Accent } else { Tone::Good });
+                        widgets::status_pill(ui, t, if ext.is_empty() { "ARQ" } else { &ext }, Tone::Neutral);
+                        ui.label(egui::RichText::new("->").font(FontId::new(13.0, fam_bold())).color(t.muted));
+
+                        if is_video {
+                          let mut sel_f: Option<usize> = override_vf;
+                          let atual_f = sel_f.unwrap_or(app.download.perfil_formato.min(perfil.formatos.len().saturating_sub(1)));
+                          let rotulo_f = perfil.formatos.get(atual_f).map(|f| f.caption.to_string()).unwrap_or_else(|| "Formato".into());
+                          let texto = if sel_f.is_some() { rotulo_f.clone() } else { format!("{rotulo_f} (padrão)") };
+                          egui::ComboBox::from_id_salt(("pl_vfmt", idx, &full_path))
+                            .selected_text(egui::RichText::new(texto).font(FontId::new(11.0, fam_semibold())).color(if sel_f.is_some() { t.accent_ink } else { t.ink }))
+                            .width(250.0)
+                            .show_ui(ui, |ui| {
+                              let pad = app.download.perfil_formato.min(perfil.formatos.len().saturating_sub(1));
+                              let pad_label = perfil.formatos.get(pad).map(|f| f.caption).unwrap_or("Padrão");
+                              ui.selectable_value(&mut sel_f, None, format!("Padrão do editor ({pad_label})"));
+                              ui.separator();
+                              for (fi, f) in perfil.formatos.iter().enumerate() { ui.selectable_value(&mut sel_f, Some(fi), f.caption); }
+                            });
+                          let mut sel_a: Option<usize> = override_va;
+                          let f_ref = &perfil.formatos[atual_f.min(perfil.formatos.len().saturating_sub(1))];
+                          if !f_ref.audios.is_empty() {
+                            let atual_a = sel_a.unwrap_or(app.download.perfil_audio.min(f_ref.audios.len().saturating_sub(1)));
+                            let rotulo_a = f_ref.audios.get(atual_a).map(|a| a.caption.to_string()).unwrap_or_else(|| "Áudio".into());
+                            let texto_a = if sel_a.is_some() { rotulo_a.clone() } else { format!("{rotulo_a} (padrão)") };
+                            egui::ComboBox::from_id_salt(("pl_vfmt_a", idx, &full_path))
+                              .selected_text(egui::RichText::new(texto_a).font(FontId::new(11.0, fam_semibold())).color(if override_va.is_some() { t.accent_ink } else { t.ink }))
+                              .width(210.0)
+                              .show_ui(ui, |ui| {
+                                let pad_a = app.download.perfil_audio.min(f_ref.audios.len().saturating_sub(1));
+                                let pad_label = f_ref.audios.get(pad_a).map(|a| a.caption).unwrap_or("Padrão");
+                                ui.selectable_value(&mut sel_a, None, format!("Padrão ({pad_label})"));
+                                ui.separator();
+                                for (ai, a) in f_ref.audios.iter().enumerate() { ui.selectable_value(&mut sel_a, Some(ai), a.caption); }
+                              });
+                          }
+                          if sel_f != override_vf || sel_a != override_va { novo_formato_video = Some((idx, sel_f, sel_a)); }
+                        } else {
+                          let mut sel = override_img.clone();
+                          let chave_eff = sel.as_deref().map(image_formats::normalizar_chave).unwrap_or_else(|| formato_padrao_img.clone());
+                          let rotulo_eff = image_formats::extensao_de(&chave_eff).to_ascii_uppercase();
+                          let texto = if sel.is_some() { rotulo_eff.clone() } else { format!("{formato_padrao_img_ext} (padrão)") };
+                          egui::ComboBox::from_id_salt(("pl_ifmt", idx, &full_path))
+                            .selected_text(egui::RichText::new(texto).font(FontId::new(11.0, fam_semibold())).color(if sel.is_some() { t.accent_ink } else { t.ink }))
+                            .width(180.0)
+                            .show_ui(ui, |ui| {
+                              ui.selectable_value(&mut sel, None, format!("Padrão ({formato_padrao_img_ext})"));
+                              ui.separator();
+                              for f in image_formats::CATALOGO { ui.selectable_value(&mut sel, Some(f.chave.to_string()), format!("{} - {}", f.chave.to_ascii_uppercase(), f.rotulo)); }
+                            });
+                          if sel != override_img { novo_formato_img = Some((idx, sel)); }
+                        }
+                      });
+
+                      let saida_nome = if is_video {
+                        let fidx_eff = override_vf.unwrap_or(app.download.perfil_formato.min(perfil.formatos.len().saturating_sub(1)));
+                        let f = &perfil.formatos[fidx_eff.min(perfil.formatos.len().saturating_sub(1))];
+                        let aidx_eff = override_va.unwrap_or(app.download.perfil_audio.min(f.audios.len().saturating_sub(1)));
+                        let a = f.audios.get(aidx_eff.min(f.audios.len().saturating_sub(1)));
+                        let ext_out = if f.somente_audio { a.map(|x| if x.ext.is_empty() { f.ext.trim_start_matches('.').to_string() } else { x.ext.to_string() }).unwrap_or_else(|| f.ext.trim_start_matches('.').to_string()) } else { f.ext.trim_start_matches('.').to_string() };
+                        crate::pipeline::caminho_saida_unico(&path, &app.pipeline_pasta, &ext_out).file_name().and_then(|n| n.to_str()).unwrap_or("saida").to_string()
+                      } else {
+                        let chave_eff = override_img.as_deref().map(image_formats::normalizar_chave).unwrap_or_else(|| formato_padrao_img.clone());
+                        let ext_out = image_formats::extensao_de(&chave_eff);
+                        crate::pipeline::caminho_saida_unico(&path, &app.pipeline_pasta, &ext_out).file_name().and_then(|n| n.to_str()).unwrap_or("saida").to_string()
+                      };
+                      ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        ui.add(egui::Label::new(egui::RichText::new(format!("Saída: {saida_nome}")).font(FontId::new(11.0, FontFamily::Monospace)).color(t.accent_ink)).truncate());
+                        if !selecionado { ui.label(egui::RichText::new("(não será processado)").font(FontId::new(10.5, FontFamily::Proportional)).color(t.faint)); }
+                      });
+                    });
+                  });
                 });
               }
-            });
+            } else {
+              let card_gap = 8.0;
+              let card_w = ((inner_w - card_gap * (cols as f32 - 1.0)) / cols as f32).floor().max(110.0);
+              let pad = 8.0;
+              let thumb_side = (card_w - pad * 2.0 - 2.0).clamp(70.0, 220.0);
+              ui.spacing_mut().item_spacing.y = card_gap;
+              for row in filtrados.chunks(cols) {
+                ui.horizontal_top(|ui| {
+                  ui.spacing_mut().item_spacing.x = card_gap;
+                  for &idx in row {
+                    let item = &app.pipeline_itens[idx];
+                    let path = item.caminho.clone();
+                    let name = crate::pipeline::nome_arquivo(&path);
+                    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_uppercase();
+                    let is_video = item.tipo == crate::pipeline::TipoMidiaPipeline::Video;
+                    let selecionado = item.selecionado;
+                    egui::Frame::new().fill(if selecionado { t.surface } else { theme::tint(t.surface, 0.72) }).stroke(t.hairline()).corner_radius(CornerRadius::ZERO).inner_margin(egui::Margin::same(pad as i8)).show(ui, |ui| {
+                      ui.set_width((card_w - pad * 2.0 - 2.0).max(90.0));
+                      ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 5.0;
+                        if is_video {
+                          let entrada_v = app.cache_videos_pipeline.obter(&path);
+                          miniatura_video_pipeline(ui, t, entrada_v, vec2(thumb_side, thumb_side * 0.72));
+                        } else {
+                          let entrada = app.cache_imagens.obter(&path);
+                          miniatura_imagem_fila(ui, t, entrada, vec2(thumb_side, thumb_side), true);
+                        }
+                        ui.horizontal(|ui| {
+                          ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if widgets::icon_button(ui, t, Icon::Close, false, 20.0, "Remover").clicked() { remover = Some(idx); }
+                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                              let mut chk = selecionado;
+                              if ui.checkbox(&mut chk, "").on_hover_text("Selecionar para processamento").changed() { toggle = Some(idx); }
+                              ui.add(egui::Label::new(egui::RichText::new(&name).font(FontId::new(11.5, fam_semibold())).color(if selecionado { t.ink_strong } else { t.muted })).truncate());
+                            });
+                          });
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                          ui.spacing_mut().item_spacing.x = 4.0;
+                          widgets::status_pill(ui, t, item.tipo.rotulo(), if is_video { Tone::Accent } else { Tone::Good });
+                          widgets::status_pill(ui, t, if ext.is_empty() { "ARQ" } else { &ext }, Tone::Neutral);
+                        });
+                      });
+                    });
+                  }
+                });
+              }
+            }
           });
-          if resp.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-          }
+        });
+
+        if let Some(i) = remover { if i < app.pipeline_itens.len() { app.pipeline_itens.remove(i); } }
+        if let Some(i) = toggle { if let Some(it) = app.pipeline_itens.get_mut(i) { it.selecionado = !it.selecionado; } }
+        if let Some((i, sel)) = novo_formato_img { if let Some(it) = app.pipeline_itens.get_mut(i) { it.formato_imagem = sel; } }
+        if let Some((i, sf, sa)) = novo_formato_video { if let Some(it) = app.pipeline_itens.get_mut(i) { it.formato_video = sf; it.audio_video = sa; } }
+      }
+    });
+  };
+
+  let draw_right = |ui: &mut Ui, app: &mut App| {
+    widgets::card(ui, t, |ui| {
+      widgets::card_title(ui, t, "Destino do editor", Some("Escolha o editor. Os vídeos serão convertidos automaticamente para o perfil compatível."));
+      ui.add_space(10.0);
+      let perfis = video_proc::perfis();
+      let editores: Vec<(usize, String)> = perfis.iter().enumerate().map(|(i, p)| (i, format!("{} - {}", p.nome, categoria_editor(p)))).collect();
+      let editor_antes = app.download.perfil_editor;
+      widgets::combo_field(ui, t, "pl_perfil_editor", "Editor de vídeo", &mut app.download.perfil_editor, &editores);
+      if app.download.perfil_editor != editor_antes { app.download.perfil_formato = 0; app.download.perfil_audio = 0; }
+      app.download.harmonizar();
+      let p = &perfis[app.download.perfil_editor.min(perfis.len().saturating_sub(1))];
+      ui.add_space(6.0);
+      ui.label(egui::RichText::new(p.obs).font(FontId::new(11.5, FontFamily::Proportional)).color(t.muted));
+      ui.add_space(4.0);
+      ui.label(egui::RichText::new(nota_licenca_editor(p)).font(FontId::new(10.5, FontFamily::Proportional)).color(t.faint));
+      ui.add_space(10.0);
+      let formatos: Vec<(usize, String)> = p.formatos.iter().enumerate().map(|(i, f)| (i, f.caption.to_string())).collect();
+      let formato_antes = app.download.perfil_formato;
+      widgets::combo_field(ui, t, "pl_perfil_formato", "Formato do perfil (vídeo)", &mut app.download.perfil_formato, &formatos);
+      if app.download.perfil_formato != formato_antes { app.download.perfil_audio = 0; }
+      app.download.harmonizar();
+      let f = &p.formatos[app.download.perfil_formato.min(p.formatos.len().saturating_sub(1))];
+      if !f.audios.is_empty() {
+        ui.add_space(8.0);
+        let audios: Vec<(usize, String)> = f.audios.iter().enumerate().map(|(i, a)| (i, a.caption.to_string())).collect();
+        widgets::combo_field(ui, t, "pl_perfil_audio", "Opção de áudio (vídeo)", &mut app.download.perfil_audio, &audios);
+      }
+      ui.add_space(10.0);
+      ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        widgets::status_pill(ui, t, &format!("VÍDEO: .{}", f.ext.trim_start_matches('.')), Tone::Accent);
+        widgets::status_pill(ui, t, categoria_editor(p), Tone::Neutral);
+        if f.somente_audio { widgets::status_pill(ui, t, "SOMENTE ÁUDIO", Tone::Warn); }
+      });
+    });
+
+    ui.add_space(12.0);
+
+    widgets::card(ui, t, |ui| {
+      widgets::card_title(ui, t, "Imagens para o editor", Some("As imagens do lote serão convertidas para o formato padrão abaixo (ou para o formato individual do item)."));
+      ui.add_space(8.0);
+      ui.add_sized([ui.available_width(), 30.0], egui::TextEdit::singleline(&mut app.pipeline_busca_formato).hint_text("Filtrar formatos... (ex: png, tiff, webp)").margin(egui::Margin::symmetric(10, 6)));
+      ui.add_space(8.0);
+      let q = app.pipeline_busca_formato.trim().to_ascii_lowercase();
+      let itens: Vec<(String, String)> = image_formats::CATALOGO.iter().filter(|f| q.is_empty() || f.chave.to_ascii_lowercase().contains(&q) || f.rotulo.to_ascii_lowercase().contains(&q) || f.grupo.to_ascii_lowercase().contains(&q)).map(|f| (f.chave.to_string(), format!("{} - {}", f.rotulo, f.grupo))).collect();
+      widgets::combo_field(ui, t, "pl_img_fmt", "Formato padrão de imagem", &mut app.pipeline_formato_imagem, &itens);
+      let info = image_formats::info(&app.pipeline_formato_imagem);
+      ui.add_space(6.0);
+      ui.horizontal(|ui| { widgets::status_pill(ui, t, info.grupo, Tone::Accent); });
+      ui.add_space(4.0);
+      ui.label(egui::RichText::new(info.observacao).font(FontId::new(12.0, FontFamily::Proportional)).color(t.muted));
+      ui.add_space(8.0);
+      widgets::toggle_switch(ui, t, &mut app.pipeline_limpar_metadados, "Remover metadados das imagens (-strip)");
+    });
+
+    ui.add_space(12.0);
+
+    widgets::card(ui, t, |ui| {
+      widgets::card_title(ui, t, "Destino e execução", None);
+      ui.add_space(8.0);
+      widgets::hud_label(ui, t, "Pasta de destino");
+      ui.add_space(3.0);
+      ui.horizontal(|ui| {
+        let btn_w = 94.0;
+        let edit_w = (ui.available_width() - btn_w - 8.0).max(120.0);
+        if ui.add_sized([edit_w, 30.0], egui::TextEdit::singleline(&mut app.pipeline_pasta_text).margin(egui::Margin::symmetric(10, 6))).changed() {
+          app.pipeline_pasta = PathBuf::from(&app.pipeline_pasta_text);
+        }
+        if widgets::action_button(ui, t, "Procurar...", ButtonStyle::Secondary, btn_w, 30.0).clicked()
+          && let Some(p) = rfd::FileDialog::new().pick_folder()
+        {
+          app.pipeline_pasta_text = p.to_string_lossy().into_owned();
+          app.pipeline_pasta = p;
         }
       });
       ui.add_space(10.0);
-    }
-  } else {
-    // List view estilo craft-list-light.png
-    egui::Frame::new()
-      .fill(t.surface)
-      .stroke(t.hairline())
-      .corner_radius(CornerRadius::ZERO)
-      .show(ui, |ui| {
-        // Cabeçalho da tabela
-        egui::Frame::new()
-          .fill(t.table_header)
-          .inner_margin(egui::Margin::symmetric(14, 8))
-          .show(ui, |ui| {
-            ui.horizontal(|ui| {
-              ui.allocate_ui(vec2(220.0, 16.0), |ui| widgets::hud_label(ui, t, "Editor"));
-              ui.allocate_ui(vec2(140.0, 16.0), |ui| widgets::hud_label(ui, t, "Alias"));
-              ui.allocate_ui(vec2(90.0, 16.0), |ui| widgets::hud_label(ui, t, "Formatos"));
-              ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                widgets::hud_label(ui, t, "Ação");
-              });
-            });
-          });
-        widgets::divider(ui, t);
-
-        for &(idx, p) in &filtrados {
-          let selected = app.perfil_editor == idx;
-          let fill = if selected { t.selected } else { t.surface };
-          egui::Frame::new()
-            .fill(fill)
-            .inner_margin(egui::Margin::symmetric(14, 8))
-            .show(ui, |ui| {
-              ui.horizontal(|ui| {
-                ui.allocate_ui(vec2(220.0, 28.0), |ui| {
-                  ui.horizontal(|ui| {
-                    widgets::editor_monogram(ui, t, p.nome, idx, 26.0);
-                    ui.label(
-                      egui::RichText::new(p.nome)
-                        .font(FontId::new(13.0, fam_semibold()))
-                        .color(t.ink_strong),
-                    );
-                  });
-                });
-                ui.allocate_ui(vec2(140.0, 28.0), |ui| {
-                  ui.label(
-                    egui::RichText::new(p.alias)
-                      .font(FontId::new(12.0, FontFamily::Proportional))
-                      .color(t.muted),
-                  );
-                });
-                ui.allocate_ui(vec2(90.0, 28.0), |ui| {
-                  ui.label(
-                    egui::RichText::new(format!("{}", p.formatos.len()))
-                      .font(FontId::new(12.0, FontFamily::Monospace))
-                      .color(t.accent_ink),
-                  );
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                  let lbl = if selected {
-                    "Selecionado"
-                  } else {
-                    "Inspecionar"
-                  };
-                  let st = if selected {
-                    ButtonStyle::AccentOutline
-                  } else {
-                    ButtonStyle::Secondary
-                  };
-                  if widgets::action_button(ui, t, lbl, st, 92.0, 26.0).clicked() {
-                    app.perfil_editor = idx;
-                    app.formato_perfil = 0;
-                  }
-                });
-              });
-            });
-          let y = ui.cursor().top();
-          ui.painter().line_segment(
-            [
-              pos2(ui.min_rect().left(), y),
-              pos2(ui.max_rect().right(), y),
-            ],
-            Stroke::new(1.0_f32, t.table_divider),
-          );
-        }
+      widgets::toggle_switch(ui, t, &mut app.pipeline_apenas_selecionados, "Processar apenas itens selecionados");
+      ui.add_space(6.0);
+      ui.label(egui::RichText::new("Os nomes originais são preservados. Se já existir um arquivo com o mesmo nome no destino, um sufixo numérico será adicionado automaticamente.").font(FontId::new(11.0, FontFamily::Proportional)).color(t.faint));
+      ui.add_space(14.0);
+      let alvo = app.pipeline_itens.iter().filter(|i| !app.pipeline_apenas_selecionados || i.selecionado).count();
+      let pode = !app.estado.ocupado && alvo > 0;
+      ui.add_enabled_ui(pode, |ui| {
+        let label = if alvo > 0 { format!("Preparar {alvo} arquivo(s) para o editor") } else { "Preparar arquivos para o editor".into() };
+        if widgets::full_button(ui, t, &label, ButtonStyle::Primary, 38.0).clicked() { app.iniciar_pipeline(); }
       });
-  }
-
-  ui.add_space(16.0);
-
-  // Inspetor de formatos e parâmetros FFmpeg do editor selecionado
-  let p = &perfis[app.perfil_editor.min(perfis.len() - 1)];
-  widgets::card(ui, t, |ui| {
-    ui.horizontal(|ui| {
-      widgets::editor_monogram(ui, t, p.nome, app.perfil_editor, 36.0);
-      ui.add_space(4.0);
-      ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing.y = 1.0;
-        ui.label(
-          egui::RichText::new(format!("{} — {}", p.nome, p.alias))
-            .font(FontId::new(15.0, fam_bold()))
-            .color(t.ink_strong),
-        );
-        ui.label(
-          egui::RichText::new(p.obs)
-            .font(FontId::new(12.0, FontFamily::Proportional))
-            .color(t.muted),
-        );
-      });
-    });
-
-    ui.add_space(12.0);
-    let formatos: Vec<(usize, String)> = p
-      .formatos
-      .iter()
-      .enumerate()
-      .map(|(i, f)| (i, f.caption.to_string()))
-      .collect();
-    widgets::combo_field(
-      ui,
-      t,
-      "pipe_fmt",
-      "Formato do perfil",
-      &mut app.formato_perfil,
-      &formatos,
-    );
-
-    let f = &p.formatos[app.formato_perfil.min(p.formatos.len() - 1)];
-    ui.add_space(12.0);
-
-    ui.horizontal(|ui| {
-      widgets::status_pill(ui, t, &format!("EXT: .{}", f.ext), Tone::Accent);
-      widgets::status_pill(ui, t, &format!("MERGE: {}", f.merge_format), Tone::Neutral);
-      if f.somente_audio {
-        widgets::status_pill(ui, t, "SOMENTE ÁUDIO", Tone::Warn);
+      if app.estado.ocupado {
+        ui.add_space(8.0);
+        if widgets::full_button(ui, t, "Cancelar", ButtonStyle::Danger, 32.0).clicked() { app.estado.cancelar.store(true, Ordering::Relaxed); }
+        ui.add_space(10.0);
+        widgets::progress_bar(ui, t, app.estado.progresso, 6.0);
       }
     });
 
-    ui.add_space(10.0);
-    widgets::hud_label(ui, t, "Parâmetros de vídeo FFmpeg");
-    ui.add_space(4.0);
+    ui.add_space(12.0);
     widgets::card_compact(ui, t, t.sunken, |ui| {
       ui.horizontal(|ui| {
-        ui.label(
-          egui::RichText::new(f.video_params)
-            .font(FontId::new(12.0, FontFamily::Monospace))
-            .color(t.ink),
-        );
+        widgets::hud_label(ui, t, "Dependências");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-          if widgets::icon_button(ui, t, Icon::Copy, false, 26.0, "Copiar parâmetros FFmpeg")
-            .clicked()
-          {
-            ui.ctx().copy_text(f.video_params.to_string());
-          }
+          let ff = app.dep_localizada(Dependencia::Ffmpeg);
+          let im = app.dep_localizada(Dependencia::ImageMagick);
+          widgets::status_pill(ui, t, if im { "ImageMagick OK" } else { "ImageMagick FALTA" }, if im { Tone::Good } else { Tone::Bad });
+          ui.add_space(6.0);
+          widgets::status_pill(ui, t, if ff { "FFmpeg OK" } else { "FFmpeg FALTA" }, if ff { Tone::Good } else { Tone::Bad });
         });
       });
     });
+  };
 
-    ui.add_space(12.0);
-    widgets::hud_label(
-      ui,
-      t,
-      &format!("Opções de áudio disponíveis ({})", f.audios.len()),
-    );
-    ui.add_space(4.0);
-    egui::Frame::new()
-      .fill(t.sunken)
-      .stroke(t.hairline())
-      .corner_radius(CornerRadius::ZERO)
-      .show(ui, |ui| {
-        for (i, a) in f.audios.iter().enumerate() {
-          if i > 0 {
-            widgets::divider(ui, t);
-          }
-          egui::Frame::new()
-            .inner_margin(egui::Margin::symmetric(12, 7))
-            .show(ui, |ui| {
-              ui.horizontal(|ui| {
-                ui.label(
-                  egui::RichText::new(a.caption)
-                    .font(FontId::new(12.5, fam_medium()))
-                    .color(t.ink_strong),
-                );
-                ui.add_space(8.0);
-                ui.label(
-                  egui::RichText::new(a.params)
-                    .font(FontId::new(11.5, FontFamily::Monospace))
-                    .color(t.accent_ink),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                  if widgets::action_button(ui, t, "Copiar", ButtonStyle::Subtle, 56.0, 22.0)
-                    .clicked()
-                  {
-                    ui.ctx().copy_text(a.params.to_string());
-                  }
-                });
-              });
-            });
-        }
-      });
-  });
+  if two_col {
+    let col_h = ui.available_height().max(queue_h + 120.0);
+    ui.horizontal_top(|ui| {
+      ui.spacing_mut().item_spacing.x = gap;
+      ui.allocate_ui_with_layout(vec2(left_w.max(240.0), col_h), egui::Layout::top_down(egui::Align::Min), |ui| { ui.set_width(left_w.max(240.0)); draw_left(ui, app); });
+      ui.allocate_ui_with_layout(vec2(right_w.max(220.0), col_h), egui::Layout::top_down(egui::Align::Min), |ui| { ui.set_width(right_w.max(220.0)); draw_right(ui, app); });
+    });
+  } else {
+    draw_left(ui, app);
+    ui.add_space(14.0);
+    draw_right(ui, app);
+  }
 }
 
+
+fn miniatura_video_pipeline(
+  ui: &mut Ui,
+  t: &Tokens,
+  entrada: Option<&crate::pipeline::EntradaVideo>,
+  tamanho: egui::Vec2,
+) {
+  let (caixa, _) = ui.allocate_exact_size(tamanho, Sense::hover());
+  ui.painter().rect_filled(caixa, CornerRadius::ZERO, t.control);
+  ui.painter().rect_stroke(
+    caixa,
+    CornerRadius::ZERO,
+    Stroke::new(1.0_f32, t.line),
+    StrokeKind::Inside,
+  );
+
+  match entrada.map(|e| &e.miniatura) {
+    Some(crate::pipeline::MiniaturaVideo::Pronta(tex)) => {
+      let tw = tex.size()[0] as f32;
+      let th = tex.size()[1] as f32;
+      if tw > 0.0 && th > 0.0 {
+        let escala = (caixa.width() / tw).min(caixa.height() / th);
+        let desenhada = vec2((tw * escala).floor().max(1.0), (th * escala).floor().max(1.0));
+        let imagem = Rect::from_center_size(caixa.center(), desenhada);
+        ui.painter().image(
+          tex.id(),
+          imagem,
+          Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+          Color32::WHITE,
+        );
+      }
+      // badge de vídeo no canto
+      let badge = Rect::from_min_size(pos2(caixa.min.x + 4.0, caixa.max.y - 18.0), vec2(28.0, 14.0));
+      ui.painter().rect_filled(badge, CornerRadius::same(2), Color32::from_black_alpha(140));
+      ui.painter().text(badge.center(), Align2::CENTER_CENTER, "VID", FontId::new(8.5, fam_bold()), Color32::WHITE);
+    }
+    Some(crate::pipeline::MiniaturaVideo::Carregando) => {
+      ui.painter().rect_filled(caixa, CornerRadius::ZERO, theme::tint(t.control, 0.96));
+      let inner = caixa.shrink2(vec2(caixa.width() * 0.18, caixa.height() * 0.30));
+      ui.painter().rect_filled(inner, CornerRadius::ZERO, theme::tint(t.sunken, 0.9));
+      ui.painter().text(
+        pos2(caixa.center().x, caixa.center().y + 10.0),
+        Align2::CENTER_CENTER,
+        "gerando preview…",
+        FontId::new(9.0, FontFamily::Proportional),
+        t.muted,
+      );
+      let icon = Rect::from_center_size(pos2(caixa.center().x, caixa.center().y - 8.0), vec2(22.0, 22.0));
+      widgets::paint_icon(ui.painter(), icon, Icon::Video, t.muted);
+    }
+    _ => {
+      let icon = Rect::from_center_size(caixa.center(), vec2((tamanho.x * 0.38).clamp(18.0, 30.0), (tamanho.x * 0.38).clamp(18.0, 30.0)));
+      widgets::paint_icon(ui.painter(), icon, Icon::Video, t.accent_ink);
+      ui.painter().text(
+        pos2(caixa.center().x, caixa.max.y - 10.0),
+        Align2::CENTER_CENTER,
+        "sem preview",
+        FontId::new(9.0, FontFamily::Proportional),
+        t.faint,
+      );
+    }
+  }
+}
 fn miniatura_imagem_fila(
   ui: &mut Ui,
   t: &Tokens,
@@ -2324,51 +2736,78 @@ fn miniatura_imagem_fila(
   tamanho: egui::Vec2,
   compacto: bool,
 ) {
+  // Reserva fixa: o slot ocupa sempre o mesmo espaço, independente do estado da miniatura.
   let (caixa, _) = ui.allocate_exact_size(tamanho, Sense::hover());
-  ui.painter()
-    .rect_filled(caixa, CornerRadius::ZERO, t.control);
-  ui.painter().rect_stroke(
+  let painter = ui.painter_at(caixa);
+  painter.rect_filled(caixa, CornerRadius::ZERO, t.control);
+  painter.rect_stroke(
     caixa,
     CornerRadius::ZERO,
     Stroke::new(1.0_f32, t.line),
     StrokeKind::Inside,
   );
-  ui.scope_builder(
-    egui::UiBuilder::new()
-      .max_rect(caixa)
-      .layout(egui::Layout::centered_and_justified(
-        egui::Direction::LeftToRight,
-      )),
-    |ui| match entrada.map(|e| &e.miniatura) {
-      Some(crate::imagens::Miniatura::Pronta(tex)) => {
-        let orig = tex.size_vec2();
-        let escala = ((tamanho.x - 2.0) / orig.x).min((tamanho.y - 2.0) / orig.y);
-        ui.add(egui::Image::new((tex.id(), orig * escala)));
+
+  match entrada.map(|e| &e.miniatura) {
+    Some(crate::imagens::Miniatura::Pronta(tex)) => {
+      let orig = tex.size_vec2();
+      if orig.x > 0.0 && orig.y > 0.0 {
+        let escala = ((tamanho.x - 4.0) / orig.x).min((tamanho.y - 4.0) / orig.y).max(0.0);
+        let destino = Rect::from_center_size(caixa.center(), orig * escala);
+        painter.image(tex.id(), destino, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+      } else {
+        paint_fallback_miniatura(&painter, caixa, t, tamanho, compacto, "Sem prévia");
       }
-      Some(crate::imagens::Miniatura::Carregando) => {
-        ui.spinner();
+    }
+    Some(crate::imagens::Miniatura::Carregando) => {
+      // Estado vazio estável: mantém o slot alinhado sem spinner de layout.
+      let centro = caixa.center();
+      let r = (tamanho.x.min(tamanho.y) * 0.12).clamp(4.0, 7.0);
+      for i in 0..3 {
+        let dx = (i as f32 - 1.0) * (r * 2.4);
+        let alpha = [90u8, 150u8, 210u8][i];
+        painter.circle_filled(pos2(centro.x + dx, centro.y), r, Color32::from_rgba_unmultiplied(t.faint.r(), t.faint.g(), t.faint.b(), alpha));
       }
-      _ => {
-        let icone = Rect::from_center_size(
-          pos2(caixa.center().x, caixa.center().y - if compacto { 0.0 } else { 8.0 }),
-          vec2(
-            (tamanho.x * 0.34).clamp(16.0, 32.0),
-            (tamanho.y * 0.34).clamp(16.0, 32.0),
-          ),
+      if !compacto && tamanho.y >= 64.0 {
+        painter.text(
+          pos2(centro.x, centro.y + r + 10.0),
+          Align2::CENTER_CENTER,
+          "Carregando",
+          FontId::new(10.0, fam_medium()),
+          t.faint,
         );
-        widgets::paint_icon(ui.painter(), icone, Icon::Image, t.faint);
-        if !compacto && tamanho.y >= 64.0 {
-          ui.painter().text(
-            pos2(caixa.center().x, icone.bottom() + 10.0),
-            Align2::CENTER_CENTER,
-            "Sem prévia",
-            FontId::new(10.5, fam_medium()),
-            t.faint,
-          );
-        }
       }
-    },
+    }
+    _ => {
+      paint_fallback_miniatura(&painter, caixa, t, tamanho, compacto, "Sem prévia");
+    }
+  }
+}
+
+fn paint_fallback_miniatura(
+  painter: &egui::Painter,
+  caixa: Rect,
+  t: &Tokens,
+  tamanho: egui::Vec2,
+  compacto: bool,
+  rotulo: &str,
+) {
+  let centro = caixa.center();
+  let icone_tam = vec2(
+    (tamanho.x * 0.34).clamp(16.0, 30.0),
+    (tamanho.y * 0.34).clamp(16.0, 30.0),
   );
+  let desloc_y = if !compacto && tamanho.y >= 64.0 { 8.0 } else { 0.0 };
+  let icone = Rect::from_center_size(pos2(centro.x, centro.y - desloc_y), icone_tam);
+  widgets::paint_icon(painter, icone, Icon::Image, t.faint);
+  if !compacto && tamanho.y >= 64.0 {
+    painter.text(
+      pos2(centro.x, icone.bottom() + 10.0),
+      Align2::CENTER_CENTER,
+      rotulo,
+      FontId::new(10.5, fam_medium()),
+      t.faint,
+    );
+  }
 }
 
 fn botao_modo_grade(
@@ -2426,6 +2865,7 @@ fn botao_modo_grade(
 }
 
 fn view_imagens(app: &mut App, ui: &mut Ui, t: &Tokens) {
+  let pasta_abrir = app.pasta_imagem.clone();
   page_header(
     ui,
     t,
@@ -2433,8 +2873,13 @@ fn view_imagens(app: &mut App, ui: &mut Ui, t: &Tokens) {
     "Conversão em lote via ImageMagick com 142 formatos de saída e suporte a arrastar e soltar.",
     |ui| {
       ui.spacing_mut().item_spacing.x = 8.0;
+      if widgets::icon_button(ui, t, Icon::Folder, false, 30.0, "Abrir pasta de destino").clicked()
+      {
+        let _ = open::that(&pasta_abrir);
+      }
       if widgets::icon_button(ui, t, Icon::Trash, false, 30.0, "Limpar lista").clicked() {
         app.caminhos_imagem.clear();
+        app.formatos_imagem_item.clear();
         app.busca_imagem_fila.clear();
       }
       if widgets::action_button(
@@ -2632,8 +3077,13 @@ fn view_imagens(app: &mut App, ui: &mut Ui, t: &Tokens) {
                 let modo = app.modo_imagens;
                 let cols = modo.colunas(inner_w);
 
+                let formato_padrao_chave = image_formats::normalizar_chave(&app.formato_imagem);
+                let formato_padrao_ext = image_formats::extensao_de(&formato_padrao_chave);
+                let formato_padrao_rotulo = formato_padrao_ext.to_ascii_uppercase();
+                let mut novo_override: Option<(PathBuf, Option<String>)> = None;
+
                 if modo == crate::imagens::ModoImagens::Lista {
-                  ui.spacing_mut().item_spacing.y = 6.0;
+                  ui.spacing_mut().item_spacing.y = 8.0;
                   for (orig_idx, path) in &filtrados {
                     let name = path
                       .file_name()
@@ -2648,18 +3098,34 @@ fn view_imagens(app: &mut App, ui: &mut Ui, t: &Tokens) {
                     let meta = crate::imagens::resumo_meta(entrada);
                     let full_path = path.display().to_string();
 
+                    let override_atual = app.formatos_imagem_item.get(path).cloned();
+                    let tem_override = override_atual.is_some();
+                    let chave_efetiva = override_atual
+                      .as_deref()
+                      .map(image_formats::normalizar_chave)
+                      .unwrap_or_else(|| formato_padrao_chave.clone());
+                    let ext_efetiva = image_formats::extensao_de(&chave_efetiva);
+                    let rotulo_efetivo = ext_efetiva.to_ascii_uppercase();
+                    let nome_previsto =
+                      crate::imagens::nome_saida_previsto(path, &app.pasta_imagem, &ext_efetiva);
+
                     egui::Frame::new()
                       .fill(t.surface)
-                      .stroke(t.hairline())
+                      .stroke(if tem_override {
+                        Stroke::new(1.0_f32, theme::tint(t.accent, 0.55))
+                      } else {
+                        t.hairline()
+                      })
                       .corner_radius(CornerRadius::ZERO)
-                      .inner_margin(egui::Margin::same(8))
+                      .inner_margin(egui::Margin::same(10))
                       .show(ui, |ui| {
-                        ui.set_width(inner_w - 16.0);
-                        ui.horizontal(|ui| {
-                          ui.spacing_mut().item_spacing.x = 10.0;
-                          miniatura_imagem_fila(ui, t, entrada, vec2(46.0, 46.0), true);
+                        ui.set_width((inner_w - 20.0).max(120.0));
+                        ui.horizontal_top(|ui| {
+                          ui.spacing_mut().item_spacing.x = 12.0;
+                          miniatura_imagem_fila(ui, t, entrada, vec2(72.0, 72.0), true);
                           ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 3.0;
+                            ui.spacing_mut().item_spacing.y = 5.0;
+                            // Linha 1: nome do arquivo + remover
                             ui.horizontal(|ui| {
                               ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
@@ -2679,16 +3145,10 @@ fn view_imagens(app: &mut App, ui: &mut Ui, t: &Tokens) {
                                   ui.with_layout(
                                     egui::Layout::left_to_right(egui::Align::Center),
                                     |ui| {
-                                      widgets::status_pill(
-                                        ui,
-                                        t,
-                                        if ext.is_empty() { "IMG" } else { &ext },
-                                        Tone::Neutral,
-                                      );
                                       ui.add(
                                         egui::Label::new(
                                           egui::RichText::new(name)
-                                            .font(FontId::new(12.5, fam_semibold()))
+                                            .font(FontId::new(13.0, fam_semibold()))
                                             .color(t.ink_strong),
                                         )
                                         .truncate(),
@@ -2699,13 +3159,111 @@ fn view_imagens(app: &mut App, ui: &mut Ui, t: &Tokens) {
                                 },
                               );
                             });
-                            if !meta.is_empty() {
-                              ui.label(
-                                egui::RichText::new(meta)
-                                  .font(FontId::new(11.0, FontFamily::Monospace))
-                                  .color(t.faint),
+
+                            // Linha 2: [ORIGEM] → [Seletor de formato destino] + metadados
+                            ui.horizontal_wrapped(|ui| {
+                              ui.spacing_mut().item_spacing.x = 6.0;
+                              widgets::status_pill(
+                                ui,
+                                t,
+                                if ext.is_empty() { "IMG" } else { &ext },
+                                Tone::Neutral,
                               );
-                            }
+                              ui.label(
+                                egui::RichText::new("→")
+                                  .font(FontId::new(13.0, fam_bold()))
+                                  .color(if tem_override {
+                                    t.accent_ink
+                                  } else {
+                                    t.muted
+                                  }),
+                              );
+
+                              let mut sel = override_atual.clone();
+                              let texto_combo = if tem_override {
+                                rotulo_efetivo.clone()
+                              } else {
+                                format!("{formato_padrao_rotulo} (padrão)")
+                              };
+                              egui::ComboBox::from_id_salt(("img_item_fmt", path))
+                                .selected_text(
+                                  egui::RichText::new(texto_combo)
+                                    .font(FontId::new(11.0, fam_semibold()))
+                                    .color(if tem_override {
+                                      t.accent_ink
+                                    } else {
+                                      t.ink
+                                    }),
+                                )
+                                .width(150.0)
+                                .show_ui(ui, |ui| {
+                                  ui.selectable_value(
+                                    &mut sel,
+                                    None,
+                                    format!("Padrão ({formato_padrao_rotulo})"),
+                                  );
+                                  ui.separator();
+                                  for f in image_formats::CATALOGO {
+                                    ui.selectable_value(
+                                      &mut sel,
+                                      Some(f.chave.to_string()),
+                                      format!(
+                                        "{} · {}",
+                                        f.chave.to_ascii_uppercase(),
+                                        f.rotulo
+                                      ),
+                                    );
+                                  }
+                                });
+                              if sel != override_atual {
+                                novo_override = Some((path.clone(), sel));
+                              }
+
+                              if tem_override {
+                                widgets::status_pill(ui, t, "INDIVIDUAL", Tone::Accent);
+                              }
+                            });
+
+                            // Linha 3: prévia do arquivo após conversão + metadados da origem
+                            ui.horizontal_wrapped(|ui| {
+                              ui.spacing_mut().item_spacing.x = 8.0;
+                              ui.add(
+                                egui::Label::new(
+                                  egui::RichText::new(format!("Saída: {nome_previsto}"))
+                                    .font(FontId::new(11.0, FontFamily::Monospace))
+                                    .color(t.accent_ink),
+                                )
+                                .truncate(),
+                              )
+                              .on_hover_text(
+                                crate::imagens::caminho_saida(
+                                  path,
+                                  &app.pasta_imagem,
+                                  &ext_efetiva,
+                                )
+                                .display()
+                                .to_string(),
+                              );
+                              let mut extras = Vec::new();
+                              if !meta.is_empty() {
+                                extras.push(meta.clone());
+                              }
+                              if app.imagem.redimensionar
+                                && (app.imagem.largura > 0 || app.imagem.altura > 0)
+                              {
+                                extras.push(format!(
+                                  "redim. {}×{}",
+                                  app.imagem.largura, app.imagem.altura
+                                ));
+                              }
+                              if !extras.is_empty() {
+                                ui.label(
+                                  egui::RichText::new(extras.join(" · "))
+                                    .font(FontId::new(10.5, FontFamily::Monospace))
+                                    .color(t.faint),
+                                );
+                              }
+                            });
                           });
                         });
                       });
@@ -2736,10 +3294,21 @@ fn view_imagens(app: &mut App, ui: &mut Ui, t: &Tokens) {
                         let entrada = app.cache_imagens.obter(path);
                         let meta = crate::imagens::resumo_meta(entrada);
                         let full_path = path.display().to_string();
+                        let override_atual = app.formatos_imagem_item.get(path);
+                        let tem_override = override_atual.is_some();
+                        let chave_efetiva = override_atual
+                          .map(|s| image_formats::normalizar_chave(s))
+                          .unwrap_or_else(|| formato_padrao_chave.clone());
+                        let rotulo_efetivo =
+                          image_formats::extensao_de(&chave_efetiva).to_ascii_uppercase();
 
                         egui::Frame::new()
                           .fill(t.surface)
-                          .stroke(t.hairline())
+                          .stroke(if tem_override {
+                            Stroke::new(1.0_f32, theme::tint(t.accent, 0.55))
+                          } else {
+                            t.hairline()
+                          })
                           .corner_radius(CornerRadius::ZERO)
                           .inner_margin(egui::Margin::same(pad as i8))
                           .show(ui, |ui| {
@@ -2790,11 +3359,31 @@ fn view_imagens(app: &mut App, ui: &mut Ui, t: &Tokens) {
                                 );
                               });
                               ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
                                 widgets::status_pill(
                                   ui,
                                   t,
                                   if ext.is_empty() { "IMG" } else { &ext },
                                   Tone::Neutral,
+                                );
+                                ui.label(
+                                  egui::RichText::new("→")
+                                    .font(FontId::new(11.0, fam_bold()))
+                                    .color(if tem_override {
+                                      t.accent_ink
+                                    } else {
+                                      t.muted
+                                    }),
+                                );
+                                widgets::status_pill(
+                                  ui,
+                                  t,
+                                  &rotulo_efetivo,
+                                  if tem_override {
+                                    Tone::Accent
+                                  } else {
+                                    Tone::Good
+                                  },
                                 );
                                 if !compacto && !meta.is_empty() {
                                   ui.add(
@@ -2813,10 +3402,21 @@ fn view_imagens(app: &mut App, ui: &mut Ui, t: &Tokens) {
                     });
                   }
                 }
+                if let Some((path, opt)) = novo_override {
+                  match opt {
+                    Some(fmt) => {
+                      app.formatos_imagem_item.insert(path, fmt);
+                    }
+                    None => {
+                      app.formatos_imagem_item.remove(&path);
+                    }
+                  }
+                }
               });
           });
         if let Some(i) = remover {
-          app.caminhos_imagem.remove(i);
+          let removido = app.caminhos_imagem.remove(i);
+          app.formatos_imagem_item.remove(&removido);
         }
       }
     });
@@ -2866,6 +3466,32 @@ fn view_imagens(app: &mut App, ui: &mut Ui, t: &Tokens) {
           .font(FontId::new(12.0, FontFamily::Proportional))
           .color(t.muted),
       );
+
+      ui.add_space(10.0);
+      widgets::divider(ui, t);
+      ui.add_space(8.0);
+      widgets::hud_label(ui, t, "Pasta de destino");
+      ui.add_space(3.0);
+      ui.horizontal(|ui| {
+        let btn_w = 94.0;
+        let edit_w = (ui.available_width() - btn_w - 8.0).max(120.0);
+        if ui
+          .add_sized(
+            [edit_w, 30.0],
+            egui::TextEdit::singleline(&mut app.pasta_imagem_text)
+              .margin(egui::Margin::symmetric(10, 6)),
+          )
+          .changed()
+        {
+          app.pasta_imagem = PathBuf::from(&app.pasta_imagem_text);
+        }
+        if widgets::action_button(ui, t, "Procurar…", ButtonStyle::Secondary, btn_w, 30.0).clicked()
+          && let Some(p) = rfd::FileDialog::new().pick_folder()
+        {
+          app.pasta_imagem_text = p.to_string_lossy().into_owned();
+          app.pasta_imagem = p;
+        }
+      });
     });
 
     ui.add_space(10.0);
@@ -3698,156 +4324,464 @@ fn view_sobre(app: &mut App, ui: &mut Ui, t: &Tokens) {
     ("FALTAM FERRAMENTAS", Tone::Warn)
   };
   ui.horizontal(|ui| {
+    ui.spacing_mut().item_spacing.x = 10.0;
     widgets::hud_label(ui, t, "Diagnóstico de dependências");
+    widgets::status_pill(ui, t, &format!("{localizadas}/{total} localizadas · {rotulo}"), tom);
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-      widgets::status_pill(ui, t, &format!("{localizadas}/{total} · {rotulo}"), tom);
-      if ui.small_button("Recolher").clicked() {
+      ui.spacing_mut().item_spacing.x = 8.0;
+      if widgets::action_button(ui, t, "Recolher", ButtonStyle::Secondary, 88.0, 28.0).clicked() {
         app.deps_detalhes = [false; 4];
       }
-      if ui.small_button("Expandir todas").clicked() {
+      if widgets::action_button(ui, t, "Expandir todas", ButtonStyle::Secondary, 118.0, 28.0).clicked() {
         app.deps_detalhes = [true; 4];
       }
     });
   });
-  ui.add_space(6.0);
+  ui.add_space(8.0);
 
-  // Tabela com expansão por linha, no mesmo padrão da fila de downloads
-  egui::Frame::new()
+  // Tabela de diagnóstico com grade fixa e expansão alinhada (estilo ArtCraft)
+  let row_pad_x = 16.0_f32;
+  let gutter = 16.0_f32;
+  let col_chevron = 24.0_f32;
+  let col_tool = 132.0_f32;
+  let col_status = 96.0_f32;
+  let header_h = 34.0_f32;
+  let row_h = 44.0_f32;
+
+  let outer = egui::Frame::new()
     .fill(t.surface)
-    .stroke(t.hairline())
     .corner_radius(CornerRadius::ZERO)
     .show(ui, |ui| {
-      let celula_titulo = |ui: &mut Ui, largura: f32, texto: &str| {
-        ui.add_sized(
-          [largura, 16.0],
-          egui::Label::new(
-            egui::RichText::new(texto.to_uppercase())
-              .font(FontId::new(10.5, fam_semibold()))
-              .color(t.faint),
-          ),
+      ui.spacing_mut().item_spacing.y = 0.0;
+      let table_w = ui.available_width().max(480.0);
+      ui.set_width(table_w);
+
+      let inner_w = (table_w - row_pad_x * 2.0).max(200.0);
+      let fixed_cols = col_chevron + col_tool + col_status + gutter * 4.0;
+      let flex_w = (inner_w - fixed_cols).max(180.0);
+      let col_version = (flex_w * 0.34).clamp(160.0, 290.0);
+      let col_path = (flex_w - col_version).max(120.0);
+
+      let x_chevron = row_pad_x;
+      let x_tool = x_chevron + col_chevron + gutter;
+      let x_status = x_tool + col_tool + gutter;
+      let x_version = x_status + col_status + gutter;
+      let x_path = x_version + col_version + gutter;
+
+      let cell_rect = |row_rect: Rect, x_off: f32, width: f32| -> Rect {
+        Rect::from_min_size(
+          pos2(row_rect.left() + x_off, row_rect.top()),
+          vec2(width, row_rect.height()),
+        )
+      };
+
+      let paint_header_cell = |ui: &mut Ui, rect: Rect, texto: &str| {
+        ui.painter().text(
+          pos2(rect.left(), rect.center().y),
+          Align2::LEFT_CENTER,
+          texto.to_uppercase(),
+          FontId::new(10.5, fam_semibold()),
+          t.faint,
         );
       };
-      egui::Frame::new()
-        .fill(t.table_header)
-        .inner_margin(egui::Margin::symmetric(14, 8))
-        .show(ui, |ui| {
-          ui.horizontal(|ui| {
-            ui.add_space(34.0);
-            celula_titulo(ui, 118.0, "Ferramenta");
-            celula_titulo(ui, 76.0, "Status");
-            celula_titulo(ui, 170.0, "Versão");
-            widgets::hud_label(ui, t, "Caminho");
-          });
-        });
 
-      for i in 0..app.deps_snapshot.len() {
+      // Cabeçalho em largura total
+      let (header_rect, _) = ui.allocate_exact_size(vec2(table_w, header_h), Sense::hover());
+      ui.painter()
+        .rect_filled(header_rect, CornerRadius::ZERO, t.table_header);
+      paint_header_cell(ui, cell_rect(header_rect, x_tool, col_tool), "Ferramenta");
+      paint_header_cell(ui, cell_rect(header_rect, x_status, col_status), "Status");
+      paint_header_cell(ui, cell_rect(header_rect, x_version, col_version), "Versão");
+      paint_header_cell(ui, cell_rect(header_rect, x_path, col_path), "Caminho");
+
+      ui.painter().line_segment(
+        [
+          pos2(header_rect.left(), header_rect.bottom() - 0.5),
+          pos2(header_rect.right(), header_rect.bottom() - 0.5),
+        ],
+        Stroke::new(1.0_f32, t.line),
+      );
+
+      let total_deps = app.deps_snapshot.len();
+      for i in 0..total_deps {
         let snap = app.deps_snapshot[i].clone();
         let idx = snap.dep as usize;
-        widgets::divider(ui, t);
-        egui::Frame::new()
-          .inner_margin(egui::Margin::symmetric(14, 8))
-          .show(ui, |ui| {
-            ui.horizontal(|ui| {
-              let (seta, dica) = if app.deps_detalhes[idx] {
-                (Icon::ChevronUp, "Ocultar detalhes")
+        let encontrada = snap.caminho.is_some();
+        let expandido = app.deps_detalhes[idx];
+
+        let (row_rect, row_resp) = ui.allocate_exact_size(vec2(table_w, row_h), Sense::click());
+        let row_hovered = row_resp.hovered();
+
+        if row_hovered {
+          ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+          ui.painter().rect_filled(
+            row_rect,
+            CornerRadius::ZERO,
+            theme::tint(t.hover, if t.dark { 0.65 } else { 0.75 }),
+          );
+        } else if expandido {
+          ui.painter().rect_filled(
+            row_rect,
+            CornerRadius::ZERO,
+            theme::tint(t.selected, if t.dark { 0.55 } else { 0.40 }),
+          );
+        }
+
+        if row_resp.has_focus() {
+          ui.painter().rect_stroke(
+            row_rect.shrink(1.0),
+            CornerRadius::ZERO,
+            Stroke::new(1.0_f32, t.accent),
+            StrokeKind::Inside,
+          );
+        }
+
+        // Indicador de expansão alinhado na coluna fixa do chevron
+        let chev_col = cell_rect(row_rect, x_chevron, col_chevron);
+        let chev_box = Rect::from_center_size(chev_col.center(), vec2(22.0, 22.0));
+        ui.painter().rect_filled(
+          chev_box,
+          CornerRadius::ZERO,
+          if expandido {
+            t.segment_selected
+          } else if row_hovered {
+            t.hover
+          } else {
+            t.control
+          },
+        );
+        ui.painter().rect_stroke(
+          chev_box,
+          CornerRadius::ZERO,
+          Stroke::new(
+            1.0_f32,
+            if expandido || row_hovered {
+              t.line_strong
+            } else {
+              t.line
+            },
+          ),
+          StrokeKind::Inside,
+        );
+        if expandido {
+          widgets::paint_underline(ui.painter(), chev_box, t.accent);
+        }
+        let seta = if expandido {
+          Icon::ChevronUp
+        } else {
+          Icon::ChevronDown
+        };
+        let chev_fg = if expandido {
+          t.accent_ink
+        } else if row_hovered {
+          t.ink_strong
+        } else {
+          t.muted
+        };
+        widgets::paint_icon(ui.painter(), chev_box, seta, chev_fg);
+
+        // Coluna: Ferramenta
+        let tool_rect = cell_rect(row_rect, x_tool, col_tool);
+        ui.painter().text(
+          pos2(tool_rect.left(), tool_rect.center().y),
+          Align2::LEFT_CENTER,
+          snap.dep.rotulo(),
+          FontId::new(13.0, fam_semibold()),
+          t.ink_strong,
+        );
+
+        // Coluna: Status
+        let status_rect = cell_rect(row_rect, x_status, col_status);
+        ui.scope_builder(
+          egui::UiBuilder::new()
+            .max_rect(status_rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+          |ui| {
+            ui.set_clip_rect(status_rect);
+            if app.verificando_deps {
+              widgets::status_pill(ui, t, "CHECANDO", Tone::Neutral);
+            } else if encontrada {
+              widgets::status_pill(ui, t, "OK", Tone::Good);
+            } else {
+              widgets::status_pill(ui, t, "FALTA", Tone::Bad);
+            }
+          },
+        );
+
+        // Coluna: Versão (truncada com retângulo fixo)
+        let ver_rect = cell_rect(row_rect, x_version, col_version);
+        let ver = snap.versao.as_deref().unwrap_or("—");
+        let curto = ver.lines().next().unwrap_or(ver);
+        let ver_font = FontId::new(11.5, FontFamily::Monospace);
+        let ver_color = if encontrada { t.muted } else { t.faint };
+        let ver_full_w = ui
+          .painter()
+          .layout_no_wrap(curto.to_string(), ver_font.clone(), ver_color)
+          .size()
+          .x;
+        let ver_truncated = ver_full_w > ver_rect.width() || ver.contains('\n');
+        ui.scope_builder(
+          egui::UiBuilder::new()
+            .max_rect(ver_rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+          |ui| {
+            ui.set_clip_rect(ver_rect);
+            ui.add(
+              egui::Label::new(
+                egui::RichText::new(curto).font(ver_font).color(ver_color),
+              )
+              .truncate()
+              .selectable(false),
+            );
+          },
+        );
+
+        // Coluna: Caminho (truncado com retângulo fixo)
+        let path_rect = cell_rect(row_rect, x_path, col_path);
+        let path_str = snap
+          .caminho
+          .as_ref()
+          .map(|p| p.display().to_string())
+          .unwrap_or_else(|| "Não localizado no PATH ou [dependencies]".into());
+        let path_font = FontId::new(11.5, FontFamily::Monospace);
+        let path_color = if encontrada { t.muted } else { t.faint };
+        let path_full_w = ui
+          .painter()
+          .layout_no_wrap(path_str.clone(), path_font.clone(), path_color)
+          .size()
+          .x;
+        let path_truncated = path_full_w > path_rect.width();
+        ui.scope_builder(
+          egui::UiBuilder::new()
+            .max_rect(path_rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+          |ui| {
+            ui.set_clip_rect(path_rect);
+            ui.add(
+              egui::Label::new(
+                egui::RichText::new(&path_str)
+                  .font(path_font)
+                  .color(path_color),
+              )
+              .truncate()
+              .selectable(false),
+            );
+          },
+        );
+
+        // Tooltip contextual para células truncadas sem bloquear clique na linha
+        if row_hovered {
+          let tip = if let Some(pos) = ui.ctx().pointer_hover_pos() {
+            if ver_rect.contains(pos) && ver_truncated {
+              Some(ver.to_string())
+            } else if path_rect.contains(pos) && path_truncated {
+              Some(path_str.clone())
+            } else {
+              Some(if expandido {
+                "Clique para recolher detalhes".to_string()
               } else {
-                (Icon::ChevronDown, "Ver detalhes")
-              };
-              if widgets::icon_button(ui, t, seta, app.deps_detalhes[idx], 22.0, dica).clicked() {
-                app.deps_detalhes[idx] = !app.deps_detalhes[idx];
-              }
-              ui.add_space(4.0);
-              ui.add_sized(
-                [118.0, 22.0],
-                egui::Label::new(
-                  egui::RichText::new(snap.dep.rotulo())
-                    .font(FontId::new(13.0, fam_semibold()))
-                    .color(t.ink_strong),
-                ),
-              );
-              let (rect, _) = ui.allocate_exact_size(vec2(76.0, 22.0), egui::Sense::hover());
-              ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-                if app.verificando_deps {
-                  widgets::status_pill(ui, t, "CHECANDO", Tone::Neutral);
-                } else if snap.caminho.is_some() {
-                  widgets::status_pill(ui, t, "OK", Tone::Good);
-                } else {
-                  widgets::status_pill(ui, t, "FALTA", Tone::Bad);
-                }
-              });
-              let ver = snap.versao.as_deref().unwrap_or("—");
-              let curto = ver.lines().next().unwrap_or(ver);
-              ui.add_sized(
-                [170.0, 22.0],
-                egui::Label::new(
-                  egui::RichText::new(curto)
-                    .font(FontId::new(11.5, FontFamily::Monospace))
-                    .color(if snap.caminho.is_some() {
-                      t.muted
-                    } else {
-                      t.faint
-                    }),
-                )
-                .truncate(),
-              );
-              let path_str = snap
+                "Clique para expandir detalhes".to_string()
+              })
+            }
+          } else {
+            None
+          };
+          if let Some(texto_tip) = tip {
+            row_resp.clone().on_hover_text(texto_tip);
+          }
+        }
+
+        if row_resp.clicked() {
+          app.deps_detalhes[idx] = !app.deps_detalhes[idx];
+        }
+
+        let tem_borda_inferior = expandido || i + 1 < total_deps;
+        if tem_borda_inferior {
+          ui.painter().line_segment(
+            [
+              pos2(row_rect.left(), row_rect.bottom() - 0.5),
+              pos2(row_rect.right(), row_rect.bottom() - 0.5),
+            ],
+            Stroke::new(1.0_f32, t.table_divider),
+          );
+        }
+
+        if app.deps_detalhes[idx] {
+          let accent_bar_color = if app.verificando_deps {
+            t.line_strong
+          } else if encontrada {
+            t.good
+          } else {
+            t.bad
+          };
+
+          let detail_resp = egui::Frame::new()
+            .fill(t.sunken)
+            .inner_margin(egui::Margin {
+              left: x_tool as i8,
+              right: row_pad_x as i8,
+              top: 4,
+              bottom: 6,
+            })
+            .show(ui, |ui| {
+              let avail_w = ui.available_width().max(240.0);
+              ui.set_width(avail_w);
+              ui.spacing_mut().item_spacing.y = 0.0;
+
+              let label_w = (avail_w * 0.22).clamp(158.0, 210.0);
+              let gap_x = 20.0_f32;
+              let copy_col_w = 24.0_f32;
+              let copy_gap = 8.0_f32;
+
+              let caminho = snap
                 .caminho
                 .as_ref()
                 .map(|p| p.display().to_string())
-                .unwrap_or_else(|| "Não localizado no PATH ou [dependencies]".into());
-              ui.add(
-                egui::Label::new(
-                  egui::RichText::new(path_str)
-                    .font(FontId::new(11.5, FontFamily::Monospace))
-                    .color(if snap.caminho.is_some() {
-                      t.muted
-                    } else {
-                      t.faint
-                    }),
-                )
-                .truncate(),
-              );
-            });
-          });
+                .unwrap_or_else(|| "Não localizado".into());
+              let versao = snap
+                .versao
+                .as_deref()
+                .unwrap_or("Não disponível")
+                .to_string();
+              let nomes = snap.dep.nomes().join(", ");
 
-        if app.deps_detalhes[idx] {
-          widgets::divider(ui, t);
-          egui::Frame::new()
-            .fill(t.table_header)
-            .inner_margin(egui::Margin::symmetric(34, 10))
-            .show(ui, |ui| {
-              egui::Grid::new(("dep_detalhes", snap.dep))
-                .num_columns(2)
-                .spacing([16.0, 4.0])
-                .show(ui, |ui| {
-                  let mut campo = |nome: &str, valor: &str| {
-                    ui.weak(nome);
-                    ui.add(egui::Label::new(valor.to_owned()).wrap());
-                    ui.end_row();
-                  };
-                  campo("Função", snap.dep.uso());
-                  campo(
-                    "Caminho completo",
-                    &snap
-                      .caminho
-                      .as_ref()
-                      .map(|p| p.display().to_string())
-                      .unwrap_or_else(|| "Não localizado".into()),
+              let mut linhas: Vec<(&str, String, bool, Option<Color32>, bool)> = vec![
+                ("Função", snap.dep.uso().to_string(), false, None, false),
+                (
+                  "Caminho completo",
+                  caminho,
+                  true,
+                  if !encontrada { Some(t.warn) } else { None },
+                  encontrada,
+                ),
+                ("Versão detectada", versao, true, None, encontrada),
+                (
+                  "Comando de versão",
+                  snap.dep.argumento_versao().to_string(),
+                  true,
+                  None,
+                  false,
+                ),
+                ("Nomes procurados", nomes, true, None, false),
+                (
+                  "Chave em [dependencies]",
+                  snap.dep.chave().to_string(),
+                  true,
+                  None,
+                  false,
+                ),
+              ];
+              if !encontrada && !app.verificando_deps {
+                linhas.push((
+                  "Como resolver",
+                  snap.dep.dica().to_string(),
+                  false,
+                  Some(t.warn),
+                  false,
+                ));
+              }
+
+              let total_linhas = linhas.len();
+              for (li, (nome, valor, mono, destaque, copiavel)) in linhas.into_iter().enumerate() {
+                let value_w = if copiavel {
+                  (avail_w - label_w - gap_x - copy_col_w - copy_gap).max(120.0)
+                } else {
+                  (avail_w - label_w - gap_x).max(120.0)
+                };
+                let cor_val = destaque.unwrap_or(t.ink);
+                let val_font = FontId::new(
+                  12.0,
+                  if mono {
+                    FontFamily::Monospace
+                  } else {
+                    FontFamily::Proportional
+                  },
+                );
+
+                let row_inner = ui
+                  .horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    // Padding vertical uniforme via container
+                    ui.vertical(|ui| {
+                      ui.add_space(7.0);
+                      let (lbl_rect, _) =
+                        ui.allocate_exact_size(vec2(label_w, 18.0), Sense::hover());
+                      ui.painter().text(
+                        pos2(lbl_rect.left(), lbl_rect.top()),
+                        Align2::LEFT_TOP,
+                        nome,
+                        FontId::new(12.0, fam_medium()),
+                        t.muted,
+                      );
+                      ui.add_space(7.0);
+                    });
+                    ui.add_space(gap_x);
+                    ui.vertical(|ui| {
+                      ui.set_width(value_w);
+                      ui.add_space(7.0);
+                      ui.add(
+                        egui::Label::new(
+                          egui::RichText::new(&valor).font(val_font).color(cor_val),
+                        )
+                        .wrap(),
+                      );
+                      ui.add_space(7.0);
+                    });
+                    if copiavel {
+                      ui.add_space(copy_gap);
+                      ui.vertical(|ui| {
+                        ui.add_space(4.0);
+                        let tip = format!("Copiar {nome}");
+                        if widgets::icon_button(ui, t, Icon::Copy, false, 22.0, &tip).clicked() {
+                          ui.ctx().copy_text(valor.clone());
+                        }
+                        ui.add_space(4.0);
+                      });
+                    }
+                  })
+                  .response;
+
+                if li + 1 < total_linhas {
+                  ui.painter().line_segment(
+                    [
+                      pos2(row_inner.rect.left(), row_inner.rect.bottom()),
+                      pos2(row_inner.rect.left() + avail_w, row_inner.rect.bottom()),
+                    ],
+                    Stroke::new(1.0_f32, t.table_divider),
                   );
-                  campo(
-                    "Versão detectada",
-                    snap.versao.as_deref().unwrap_or("Não disponível"),
-                  );
-                  campo("Comando de versão", snap.dep.argumento_versao());
-                  let nomes = snap.dep.nomes().join(", ");
-                  campo("Nomes procurados", &nomes);
-                  campo("Chave em [dependencies]", snap.dep.chave());
-                  if snap.caminho.is_none() && !app.verificando_deps {
-                    campo("Como resolver", snap.dep.dica());
-                  }
-                });
-            });
+                }
+              }
+            })
+            .response;
+
+          // Barra lateral vertical de status no painel expandido (2px internos à borda de 1px)
+          let bar = Rect::from_min_max(
+            pos2(detail_resp.rect.left() + 1.0, detail_resp.rect.top()),
+            pos2(detail_resp.rect.left() + 3.0, detail_resp.rect.bottom()),
+          );
+          ui.painter()
+            .rect_filled(bar, CornerRadius::ZERO, accent_bar_color);
+
+          if i + 1 < total_deps {
+            ui.painter().line_segment(
+              [
+                pos2(detail_resp.rect.left(), detail_resp.rect.bottom() - 0.5),
+                pos2(detail_resp.rect.right(), detail_resp.rect.bottom() - 0.5),
+              ],
+              Stroke::new(1.0_f32, t.line),
+            );
+          }
         }
       }
     });
+
+  // Borda externa nítida desenhada por cima dos fundos do cabeçalho e das linhas
+  ui.painter().rect_stroke(
+    outer.response.rect,
+    CornerRadius::ZERO,
+    t.hairline(),
+    StrokeKind::Inside,
+  );
 }
+
+

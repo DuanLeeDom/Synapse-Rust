@@ -370,7 +370,9 @@ fn gerar_formatos(perf: &PerfilEdicao) -> Vec<FormatoPerfil> {
 
 use CapaPerfil as CP;
 
-const P_DNX: &[CP] = &[CP::DnxHr, CP::ProRes, CP::Mjpeg, CP::Av1];
+/// Edições gratuitas de editores comerciais no Linux não incluem codecs/contêineres
+/// sujeitos a royalties (H.264/MP4 e MP3); permanecem apenas formatos abertos em MOV.
+const P_DNX: &[CP] = &[CP::DnxHr, CP::ProRes, CP::Mjpeg];
 const P_STUDIO: &[CP] = &[
   CP::DnxHr,
   CP::ProRes,
@@ -394,7 +396,7 @@ const P_PREMIERE: &[CP] = &[
 ];
 const P_KDEN: &[CP] = &[CP::H264, CP::Av1, CP::Vp9, CP::Mjpeg];
 const P_SHOT: &[CP] = &[CP::H264, CP::H265, CP::Av1, CP::Vp9, CP::Mjpeg];
-const P_LWF: &[CP] = &[CP::DnxHr, CP::Mjpeg, CP::H264];
+const P_LWF: &[CP] = &[CP::DnxHr, CP::Mjpeg];
 const P_LW: &[CP] = &[
   CP::DnxHr,
   CP::ProRes,
@@ -405,6 +407,8 @@ const P_LW: &[CP] = &[
 ];
 const P_CIN: &[CP] = &[CP::Mjpeg, CP::Av1, CP::Vp9];
 
+/// Sem MP3: a codificação MP3 exige licença/royalties nas edições gratuitas no Linux.
+const AC_FREE: &[CodecAudio] = &[CodecAudio::Wav, CodecAudio::Aac];
 const AC_PCM: &[CodecAudio] = &[CodecAudio::Wav, CodecAudio::Aac, CodecAudio::Mp3];
 const AC_STUDIO: &[CodecAudio] = &[
   CodecAudio::Wav,
@@ -455,7 +459,7 @@ pub fn perfis() -> Vec<PerfilEdicao> {
       P_DNX,
       Container::Mov,
       CodecVideo::ProRes,
-      AC_PCM,
+      AC_FREE,
     ),
     (
       "davinci_studio",
@@ -546,7 +550,7 @@ pub fn perfis() -> Vec<PerfilEdicao> {
       P_LWF,
       Container::Mov,
       CodecVideo::ProRes,
-      AC_PCM,
+      AC_FREE,
     ),
     (
       "lightworks",
@@ -840,9 +844,32 @@ mod tests {
   fn perfil_davinci_free_gera_formatos_esperados() {
     let p = perfis();
     let df = &p[0];
-    assert_eq!(df.formatos.len(), 8);
+    assert_eq!(df.formatos.len(), 7);
     assert_eq!(df.formatos[0].caption, "DNxHR HQ  — Master 8-bit .MOV");
     assert_eq!(df.formatos.last().unwrap().caption, "Somente Áudio");
-    assert_eq!(df.formatos[0].audios.len(), 5);
+    assert_eq!(df.formatos[0].audios.len(), 4);
+  }
+
+  #[test]
+  fn edicoes_gratuitas_comerciais_nao_oferecem_mp4_ni_mp3() {
+    let p = perfis();
+    for id in ["davinci_free", "lightworks_free"] {
+      let free = p.iter().find(|x| x.id == id).unwrap();
+      assert!(!free.formatos.iter().any(|f| f.ext == ".mp4"));
+      assert!(!free.formatos.iter().any(|f| {
+        f.audios
+          .iter()
+          .any(|a| a.params.contains("libmp3lame") || a.ext == "mp3")
+      }));
+    }
+    for id in ["davinci_studio", "lightworks"] {
+      let pago = p.iter().find(|x| x.id == id).unwrap();
+      assert!(pago.formatos.iter().any(|f| f.ext == ".mp4"));
+      assert!(pago.formatos.iter().any(|f| {
+        f.audios
+          .iter()
+          .any(|a| a.params.contains("libmp3lame") || a.ext == "mp3")
+      }));
+    }
   }
 }

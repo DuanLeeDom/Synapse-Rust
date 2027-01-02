@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::catalog::{self, CodecAudio, CodecVideo, Container, ControleAudio, ControleVideo};
+use crate::video_proc;
 
 pub const NOME_TEMP: &str = ".synapse_download";
 pub const PADRAO_NOME_YTDLP: &str = "%(title)s [%(id)s].%(ext)s";
@@ -10,6 +11,8 @@ pub const FPS_VALIDOS: [i32; 9] = [23, 24, 25, 30, 48, 50, 60, 120, 240];
 pub enum MetodoDownload {
   YtDlp,
   YtDlpFfmpeg,
+  /// Baixa via yt-dlp e converte com FFmpeg usando um perfil de editor NLE.
+  PerfilEditor,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,6 +75,12 @@ pub struct DownloadOpcoes {
   pub embed_miniatura: bool,
   pub embed_metadados: bool,
   pub embed_capitulos: bool,
+  /// Índice do perfil de editor (video_proc::perfis) usado no modo PerfilEditor.
+  pub perfil_editor: usize,
+  /// Índice do formato dentro do perfil selecionado.
+  pub perfil_formato: usize,
+  /// Índice da opção de áudio dentro do formato do perfil.
+  pub perfil_audio: usize,
 }
 
 impl Default for DownloadOpcoes {
@@ -103,6 +112,9 @@ impl Default for DownloadOpcoes {
       embed_miniatura: true,
       embed_metadados: true,
       embed_capitulos: true,
+      perfil_editor: 0,
+      perfil_formato: 0,
+      perfil_audio: 0,
     };
     o.limitar_qualidade();
     o
@@ -110,8 +122,37 @@ impl Default for DownloadOpcoes {
 }
 
 impl DownloadOpcoes {
+  pub fn modo_perfil(&self) -> bool {
+    self.metodo == MetodoDownload::PerfilEditor
+  }
+
+  pub fn perfil_editor_ref(&self) -> video_proc::PerfilEdicao {
+    let perfis = video_proc::perfis();
+    let idx = self.perfil_editor.min(perfis.len().saturating_sub(1));
+    perfis.into_iter().nth(idx).unwrap()
+  }
+
+  pub fn perfil_formato_ref(&self) -> video_proc::FormatoPerfil {
+    let p = self.perfil_editor_ref();
+    let idx = self.perfil_formato.min(p.formatos.len().saturating_sub(1));
+    p.formatos.into_iter().nth(idx).unwrap()
+  }
+
+  pub fn perfil_audio_ref(&self) -> video_proc::OpcaoAudio {
+    let f = self.perfil_formato_ref();
+    if f.audios.is_empty() {
+      return video_proc::OpcaoAudio {
+        caption: "Padrão",
+        params: "-c:a copy",
+        ext: "",
+      };
+    }
+    let idx = self.perfil_audio.min(f.audios.len().saturating_sub(1));
+    f.audios.into_iter().nth(idx).unwrap()
+  }
+
   pub fn pode_escolher_codec_video(&self) -> bool {
-    self.modo_conteudo == ModoConteudo::Video
+    !self.modo_perfil() && self.modo_conteudo == ModoConteudo::Video
   }
 
   pub fn pode_escolher_codec_audio(&self) -> bool {
@@ -119,30 +160,34 @@ impl DownloadOpcoes {
   }
 
   pub fn pode_escolher_fps(&self) -> bool {
-    self.metodo == MetodoDownload::YtDlpFfmpeg
+    !self.modo_perfil()
+      && self.metodo == MetodoDownload::YtDlpFfmpeg
       && self.pode_escolher_codec_video()
       && self.codec_video.recodifica()
   }
 
   pub fn pode_escolher_resolucao_personalizada(&self) -> bool {
-    self.pode_escolher_codec_video()
+    !self.modo_perfil()
+      && self.pode_escolher_codec_video()
       && (self.metodo == MetodoDownload::YtDlp
         || (self.metodo == MetodoDownload::YtDlpFfmpeg && self.codec_video.recodifica()))
   }
 
   pub fn pode_limitar_altura(&self) -> bool {
-    self.modo_conteudo == ModoConteudo::Video
+    !self.modo_perfil()
+      && self.modo_conteudo == ModoConteudo::Video
       && (self.metodo == MetodoDownload::YtDlp || self.codec_video == CodecVideo::Original)
   }
 
   pub fn pode_escolher_container(&self) -> bool {
-    !(self.metodo == MetodoDownload::YtDlp
-      && self.modo_conteudo == ModoConteudo::Audio
-      && self.codec_audio == CodecAudio::Original)
+    !self.modo_perfil()
+      && !(self.metodo == MetodoDownload::YtDlp
+        && self.modo_conteudo == ModoConteudo::Audio
+        && self.codec_audio == CodecAudio::Original)
   }
 
   pub fn exige_ffmpeg(&self) -> bool {
-    self.metodo == MetodoDownload::YtDlpFfmpeg
+    matches!(self.metodo, MetodoDownload::YtDlpFfmpeg | MetodoDownload::PerfilEditor)
   }
 
   pub fn containers_disponiveis(&self) -> Vec<Container> {
@@ -210,6 +255,19 @@ impl DownloadOpcoes {
 
   /// Harmoniza combinações inválidas, fiel a `Harmonizar`.
   pub fn harmonizar(&mut self) {
+    let perfis = video_proc::perfis();
+    self.perfil_editor = self.perfil_editor.min(perfis.len().saturating_sub(1));
+    let p = &perfis[self.perfil_editor];
+    self.perfil_formato = self.perfil_formato.min(p.formatos.len().saturating_sub(1));
+    let f = &p.formatos[self.perfil_formato];
+    self.perfil_audio = self.perfil_audio.min(f.audios.len().saturating_sub(1));
+    if self.modo_perfil() {
+      self.modo_conteudo = if f.somente_audio {
+        ModoConteudo::Audio
+      } else {
+        ModoConteudo::Video
+      };
+    }
     if self.metodo == MetodoDownload::YtDlp && self.fps != EscolhaFps::Original {
       self.fps = EscolhaFps::Original;
     }
@@ -321,13 +379,22 @@ impl DownloadOpcoes {
       return Err("Dimensões personalizadas devem ser pares e pelo menos 16 px.".into());
     }
     if self.exige_ffmpeg() && !ffmpeg_disponivel {
-      return Err("FFmpeg não localizado; necessário para o método yt-dlp + FFmpeg.".into());
+      return Err("FFmpeg não localizado; necessário para yt-dlp + FFmpeg e perfis de editor.".into());
     }
     Ok(())
   }
 
-  pub fn extensao_final(&self) -> &'static str {
-    catalog::container(self.container).extensao
+  pub fn extensao_final(&self) -> String {
+    if self.modo_perfil() {
+      let f = self.perfil_formato_ref();
+      if f.somente_audio {
+        let a = self.perfil_audio_ref();
+        let ext = if a.ext.is_empty() { f.ext.trim_start_matches('.') } else { a.ext };
+        return ext.to_string();
+      }
+      return f.ext.trim_start_matches('.').to_string();
+    }
+    catalog::container(self.container).extensao.to_string()
   }
 
   pub fn extensao_intermediaria(&self) -> &'static str {
@@ -340,6 +407,14 @@ impl DownloadOpcoes {
     } else {
       "mkv"
     }
+  }
+
+  pub fn perfil_editor_nome(&self) -> String {
+    self.perfil_editor_ref().nome.to_string()
+  }
+
+  pub fn perfil_formato_caption(&self) -> String {
+    self.perfil_formato_ref().caption.to_string()
   }
 
   pub fn pasta_temporaria(&self) -> PathBuf {
@@ -498,6 +573,25 @@ impl DownloadOpcoes {
       "-i".into(),
       entrada.to_string_lossy().into_owned(),
     ];
+
+    if self.modo_perfil() {
+      let f = self.perfil_formato_ref();
+      if f.somente_audio {
+        args.push("-vn".into());
+      } else {
+        args.push("-map".into());
+        args.push("0:v:0".into());
+        args.push("-map".into());
+        args.push("0:a:0?".into());
+        args.push("-sn".into());
+        args.push("-dn".into());
+      }
+      args.extend(f.video_params.split_whitespace().map(str::to_string));
+      let audio = self.perfil_audio_ref();
+      args.extend(audio.params.split_whitespace().map(str::to_string));
+      args.push(saida.to_string_lossy().into_owned());
+      return args;
+    }
 
     if self.modo_conteudo == ModoConteudo::Audio {
       args.push("-vn".into());
@@ -782,5 +876,71 @@ mod tests {
   #[test]
   fn sem_acento_limpa_nome() {
     assert_eq!(sem_acento("Vídeo de Ação — RE4"), "Video de Acao  RE4");
+  }
+
+  #[test]
+  fn perfil_editor_usa_parametros_exatos_do_perfil() {
+    let mut o = DownloadOpcoes {
+      metodo: MetodoDownload::PerfilEditor,
+      perfil_editor: 0, // DaVinci Resolve (Free)
+      perfil_formato: 0, // DNxHR HQ em MOV
+      perfil_audio: 0,   // PCM 16-bit
+      ..Default::default()
+    };
+    o.harmonizar();
+    assert!(o.exige_ffmpeg());
+    assert!(o.modo_perfil());
+    assert_eq!(o.extensao_final(), "mov");
+    assert_eq!(o.perfil_editor_nome(), "DaVinci Resolve (Free)");
+    let args = o.montar_ffmpeg(Path::new("entrada.mkv"), Path::new("saida.mov"));
+    assert!(args.windows(3).any(|w| w == ["-c:v", "dnxhd", "-profile:v"]));
+    assert!(args.windows(2).any(|w| w == ["-c:a", "pcm_s16le"]));
+    assert_eq!(args.last().unwrap(), "saida.mov");
+  }
+
+  #[test]
+  fn perfil_editor_separa_edicao_gratuita_de_licenca_paga() {
+    let free = video_proc::perfis()
+      .into_iter()
+      .find(|p| p.id == "davinci_free")
+      .unwrap();
+    let studio = video_proc::perfis()
+      .into_iter()
+      .find(|p| p.id == "davinci_studio")
+      .unwrap();
+    assert!(!free.formatos.iter().any(|f| f.ext == ".mp4"));
+    assert!(!free
+      .formatos
+      .iter()
+      .any(|f| f.audios.iter().any(|a| a.ext == "mp3")));
+    assert!(studio.formatos.iter().any(|f| f.ext == ".mp4"));
+    assert!(studio
+      .formatos
+      .iter()
+      .any(|f| f.audios.iter().any(|a| a.ext == "mp3")));
+  }
+
+  #[test]
+  fn perfil_editor_audio_only_usa_extensao_da_opcao_de_audio() {
+    let perfis = video_proc::perfis();
+    let f_idx = perfis[1].formatos.len() - 1; // Somente áudio
+    let audio_wav = perfis[1].formatos[f_idx]
+      .audios
+      .iter()
+      .position(|a| a.ext == "wav")
+      .unwrap();
+    let mut o = DownloadOpcoes {
+      metodo: MetodoDownload::PerfilEditor,
+      perfil_editor: 1, // DaVinci Resolve (Studio)
+      perfil_formato: f_idx,
+      perfil_audio: audio_wav,
+      ..Default::default()
+    };
+    o.harmonizar();
+    assert_eq!(o.modo_conteudo, ModoConteudo::Audio);
+    assert_eq!(o.extensao_final(), "wav");
+    let args = o.montar_ffmpeg(Path::new("entrada.mkv"), Path::new("saida.wav"));
+    assert!(args.contains(&"-vn".to_string()));
+    assert!(args.windows(2).any(|w| w == ["-c:a", "pcm_s16le"]));
   }
 }

@@ -19,6 +19,7 @@ pub enum Icon {
   ChevronDown,
   ChevronUp,
   Close,
+  #[allow(dead_code)] // Reservado para a reformulação futura da aba Media Pipeline.
   Grid,
   List,
   Image,
@@ -829,53 +830,6 @@ pub fn combo_field<T: Clone + PartialEq + 'static>(
         }
       });
   });
-}
-
-/// Monograma colorido em quadrado (estilo ícones da suíte Craft) para cada editor de vídeo.
-pub fn editor_monogram(ui: &mut Ui, t: &Tokens, nome: &str, idx: usize, size: f32) {
-  let palette = [
-    Color32::from_rgb(0x0F, 0xB5, 0x67), // Emerald
-    Color32::from_rgb(0x54, 0x68, 0xFF), // Craft Blue
-    Color32::from_rgb(0x9A, 0x5B, 0xFF), // Purple
-    Color32::from_rgb(0xE8, 0x6B, 0x2C), // Orange
-    Color32::from_rgb(0x1E, 0x9E, 0xC4), // Cyan
-    Color32::from_rgb(0xD9, 0x46, 0x8F), // Magenta
-    Color32::from_rgb(0xC9, 0x92, 0x16), // Gold
-    Color32::from_rgb(0x2B, 0xA8, 0x8C), // Teal
-  ];
-  let color = palette[idx % palette.len()];
-  let initials: String = nome
-    .split_whitespace()
-    .filter_map(|w| w.chars().next())
-    .take(2)
-    .collect::<String>()
-    .to_uppercase();
-  let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
-  ui.painter().rect_filled(
-    rect,
-    CornerRadius::ZERO,
-    theme::tint(color, if t.dark { 0.22 } else { 0.14 }),
-  );
-  ui.painter().rect_stroke(
-    rect,
-    CornerRadius::ZERO,
-    Stroke::new(
-      1.0_f32,
-      theme::tint(color, if t.dark { 0.55 } else { 0.40 }),
-    ),
-    StrokeKind::Inside,
-  );
-  ui.painter().text(
-    rect.center(),
-    Align2::CENTER_CENTER,
-    initials,
-    FontId::new(size * 0.36, fam_bold()),
-    if t.dark {
-      color.lerp_to_gamma(Color32::WHITE, 0.35)
-    } else {
-      color.lerp_to_gamma(Color32::BLACK, 0.25)
-    },
-  );
 }
 
 /// Barra de progresso flat (sem cantos arredondados).

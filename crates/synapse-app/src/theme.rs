@@ -73,7 +73,7 @@ impl Acento {
     match self {
       Self::Esmeralda => "Esmeralda",
       Self::AzulCraft => "Azul Craft",
-      Self::Ambar => "Âmbar",
+      Self::Ambar => "mbar",
       Self::Ardosia => "Ardósia",
     }
   }

@@ -1,9 +1,10 @@
-// Sem janela de console no Windows nas versões de distribuição.
+﻿// Sem janela de console no Windows nas versões de distribuição.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod analise;
 mod andamento;
 mod atualizacao;
 mod imagens;
+mod pipeline;
 mod queue;
 mod theme;
 mod views;
@@ -189,6 +190,14 @@ pub struct App {
   pub busca_pipeline: String,
   pub busca_imagem_formato: String,
   pub busca_imagem_fila: String,
+  pub pipeline_itens: Vec<pipeline::ItemPipeline>,
+  pub pipeline_pasta: PathBuf,
+  pub pipeline_pasta_text: String,
+  pub pipeline_formato_imagem: String,
+  pub pipeline_busca_formato: String,
+  pub pipeline_limpar_metadados: bool,
+  pub pipeline_apenas_selecionados: bool,
+  pub cache_videos_pipeline: pipeline::CacheVideos,
   pub tema: ModoTema,
   pub acento: Acento,
   pub console_aberto: bool,
@@ -206,11 +215,14 @@ pub struct App {
   pub video: OpcoesVideo,
   pub imagem: OpcoesConversao,
   pub caminhos_imagem: Vec<PathBuf>,
+  pub formatos_imagem_item: std::collections::HashMap<PathBuf, String>,
+  pub ajustes_imagem_item: std::collections::HashMap<PathBuf, imagens::AjusteImagem>,
+  pub imagem_editando: Option<PathBuf>,
+  pub pasta_imagem: PathBuf,
+  pub pasta_imagem_text: String,
   pub cache_imagens: imagens::CacheImagens,
   pub arquivo_video: PathBuf,
   pub formato_imagem: String,
-  pub perfil_editor: usize,
-  pub formato_perfil: usize,
   pub estado: Estado,
   pub fila: queue::Fila,
   pub atualizacao: atualizacao::Atualizacao,
@@ -273,14 +285,27 @@ impl App {
       })
       .collect();
 
+    let pasta_imagem = cfg.pasta_destino_efetiva();
+    let pasta_imagem_text = pasta_imagem.to_string_lossy().into_owned();
+    let pipeline_pasta = pasta_imagem.clone();
+    let pipeline_pasta_text = pipeline_pasta.to_string_lossy().into_owned();
+
     let mut app = Self {
       aba: Aba::Download,
       secao_prefs: SecaoPrefs::Geral,
       modo_pipeline: ModoVisao::Grade,
-      modo_imagens: imagens::ModoImagens::Grade2,
+      modo_imagens: imagens::ModoImagens::Lista,
       busca_pipeline: String::new(),
       busca_imagem_formato: String::new(),
       busca_imagem_fila: String::new(),
+      pipeline_itens: Vec::new(),
+      pipeline_pasta,
+      pipeline_pasta_text,
+      pipeline_formato_imagem: "png".into(),
+      pipeline_busca_formato: String::new(),
+      pipeline_limpar_metadados: true,
+      pipeline_apenas_selecionados: false,
+      cache_videos_pipeline: pipeline::CacheVideos::default(),
       tema,
       acento,
       console_aberto: false,
@@ -298,11 +323,14 @@ impl App {
       video: OpcoesVideo::default(),
       imagem: OpcoesConversao::default(),
       caminhos_imagem: Vec::new(),
+      formatos_imagem_item: std::collections::HashMap::new(),
+      ajustes_imagem_item: std::collections::HashMap::new(),
+      imagem_editando: None,
+      pasta_imagem,
+      pasta_imagem_text,
       cache_imagens: imagens::CacheImagens::default(),
       arquivo_video: PathBuf::new(),
       formato_imagem: "png".into(),
-      perfil_editor: 0,
-      formato_perfil: 0,
       estado: Estado::novo(),
       fila: queue::Fila::default(),
       atualizacao: Default::default(),
@@ -551,15 +579,37 @@ impl App {
     if self.estado.ocupado || self.caminhos_imagem.is_empty() {
       return;
     }
+    if self.pasta_imagem.as_os_str().is_empty() {
+      self.aviso = "Escolha uma pasta de destino para as imagens convertidas.".into();
+      self.sucesso.clear();
+      return;
+    }
     let Some(magick) = self.dep_caminho(Dependencia::ImageMagick) else {
       self.aviso = "ImageMagick não localizado. Verifique a aba Sobre / Diagnóstico.".into();
       self.sucesso.clear();
       return;
     };
-    let chave = image_formats::normalizar_chave(&self.formato_imagem);
-    let args_base = image_formats::argumentos_conversao(&chave, &self.imagem);
-    let ext = image_formats::extensao_de(&chave);
-    let entradas = self.caminhos_imagem.clone();
+    let formato_padrao = image_formats::normalizar_chave(&self.formato_imagem);
+    let opcoes = self.imagem.clone();
+    let pasta_destino = self.pasta_imagem.clone();
+    let _ = std::fs::create_dir_all(&pasta_destino);
+    let entradas: Vec<(PathBuf, String, imagens::AjusteImagem)> = self
+      .caminhos_imagem
+      .iter()
+      .map(|p| {
+        let chave = self
+          .formatos_imagem_item
+          .get(p)
+          .map(|s| image_formats::normalizar_chave(s))
+          .unwrap_or_else(|| formato_padrao.clone());
+        let ajuste = self
+          .ajustes_imagem_item
+          .get(p)
+          .cloned()
+          .unwrap_or_default();
+        (p.clone(), chave, ajuste)
+      })
+      .collect();
     let total = entradas.len();
     self.aviso.clear();
     self.sucesso.clear();
@@ -568,16 +618,16 @@ impl App {
       format!("Processando {total} imagem(ns)…"),
       move |cancel, log, tx| {
         let mut ok = true;
-        for entrada in &entradas {
+        for (entrada, chave, ajuste) in &entradas {
           if cancel.load(Ordering::Relaxed) {
             break;
           }
-          let mut saida = entrada.with_extension(&ext);
-          if saida == *entrada {
-            saida.set_extension(format!("synapse.{ext}"));
-          }
+          let ext = image_formats::extensao_de(chave);
+          let mut args_base = image_formats::argumentos_conversao(chave, &opcoes);
+          imagens::aplicar_ajuste_args(&mut args_base, ajuste);
+          let saida = imagens::caminho_saida(entrada, &pasta_destino, &ext);
           let mut args = vec![entrada.to_string_lossy().into_owned()];
-          args.extend(args_base.iter().cloned());
+          args.extend(args_base);
           args.push("-monitor".into());
           args.push(saida.to_string_lossy().into_owned());
           ok &= Self::executar_comando(
@@ -657,8 +707,192 @@ impl App {
           self.arquivo_video = p;
         }
       }
+      Aba::Pipeline => {
+        for p in dropped {
+          if p.is_file()
+            && let Some(item) = crate::pipeline::ItemPipeline::novo(p.clone())
+            && !self.pipeline_itens.iter().any(|i| i.caminho == item.caminho)
+          {
+            self.pipeline_itens.push(item);
+          }
+        }
+      }
       _ => {}
     }
+  }
+
+  pub fn iniciar_pipeline(&mut self) {
+    if self.estado.ocupado {
+      return;
+    }
+    if self.pipeline_pasta.as_os_str().is_empty() {
+      self.aviso = "Escolha uma pasta de destino para o Media Pipeline.".into();
+      self.sucesso.clear();
+      return;
+    }
+
+    let itens: Vec<pipeline::ItemPipeline> = self
+      .pipeline_itens
+      .iter()
+      .filter(|i| !self.pipeline_apenas_selecionados || i.selecionado)
+      .cloned()
+      .collect();
+    if itens.is_empty() {
+      self.aviso = "Adicione arquivos ao Media Pipeline ou marque itens para processamento.".into();
+      self.sucesso.clear();
+      return;
+    }
+
+    let tem_video = itens.iter().any(|i| i.tipo == pipeline::TipoMidiaPipeline::Video);
+    let tem_imagem = itens.iter().any(|i| i.tipo == pipeline::TipoMidiaPipeline::Imagem);
+    if tem_video && !self.dep_localizada(Dependencia::Ffmpeg) {
+      self.aviso = "FFmpeg não localizado. Necessário para converter vídeos no Media Pipeline.".into();
+      self.sucesso.clear();
+      return;
+    }
+    if tem_imagem && !self.dep_localizada(Dependencia::ImageMagick) {
+      self.aviso = "ImageMagick não localizado. Necessário para converter imagens no Media Pipeline.".into();
+      self.sucesso.clear();
+      return;
+    }
+
+    let destino = self.pipeline_pasta.clone();
+    let _ = std::fs::create_dir_all(&destino);
+    let ffmpeg = self.dep_caminho(Dependencia::Ffmpeg);
+    let magick = self.dep_caminho(Dependencia::ImageMagick);
+
+    let perfil = self.download.perfil_editor_ref();
+    let formato_padrao = self
+      .download
+      .perfil_formato
+      .min(perfil.formatos.len().saturating_sub(1));
+    let audio_padrao = self
+      .download
+      .perfil_audio
+      .min(perfil.formatos.get(formato_padrao).map(|f| f.audios.len().saturating_sub(1)).unwrap_or(0));
+    let perfil_formatos = perfil.formatos.clone();
+
+    let formato_img_padrao = image_formats::normalizar_chave(&self.pipeline_formato_imagem);
+    let limpar_metadados_img = self.pipeline_limpar_metadados;
+    let total = itens.len();
+
+    self.aviso.clear();
+    self.sucesso.clear();
+    self.console_aberto = true;
+    self.estado.iniciar(format!("Processando {total} arquivo(s) no Media Pipeline..."), move |cancel, log, tx| {
+      let mut ok_geral = true;
+      let mut processados = 0usize;
+      let pulados = 0usize;
+
+      for item in &itens {
+        if cancel.load(Ordering::Relaxed) {
+          break;
+        }
+        match item.tipo {
+          pipeline::TipoMidiaPipeline::Video => {
+            let Some(ffmpeg) = ffmpeg.clone() else {
+              ok_geral = false;
+              continue;
+            };
+            let f_idx = item.formato_video.unwrap_or(formato_padrao).min(perfil_formatos.len().saturating_sub(1));
+            let f = &perfil_formatos[f_idx];
+            let a_idx = item.audio_video.unwrap_or(audio_padrao).min(f.audios.len().saturating_sub(1));
+            let a = &f.audios[a_idx];
+            let ext = if f.somente_audio {
+              if a.ext.is_empty() { f.ext.trim_start_matches('.').to_string() } else { a.ext.to_string() }
+            } else {
+              f.ext.trim_start_matches('.').to_string()
+            };
+            let saida = pipeline::caminho_saida_unico(&item.caminho, &destino, &ext);
+            let mut args: Vec<String> = vec![
+              "-y".into(),
+              "-hide_banner".into(),
+              "-loglevel".into(),
+              "info".into(),
+              "-progress".into(),
+              "pipe:1".into(),
+              "-i".into(),
+              item.caminho.to_string_lossy().into_owned(),
+            ];
+            if f.somente_audio {
+              args.push("-vn".into());
+            } else {
+              args.push("-map".into());
+              args.push("0:v:0".into());
+              args.push("-map".into());
+              args.push("0:a:0?".into());
+              args.push("-sn".into());
+              args.push("-dn".into());
+            }
+            args.extend(f.video_params.split_whitespace().map(str::to_string));
+            args.extend(a.params.split_whitespace().map(str::to_string));
+            // Preservar nome original já está no "saida"; não sobrescrever é garantido por caminho_saida_unico.
+            args.push(saida.to_string_lossy().into_owned());
+
+            let _ = tx.send(Evento::Andamento(andamento::Andamento {
+              fase: andamento::CONVERTENDO,
+              ..Default::default()
+            }));
+            let ok = Self::executar_comando(ffmpeg, args, Arc::clone(&cancel), Arc::clone(&log), tx.clone());
+            if ok { processados += 1; } else { ok_geral = false; }
+          }
+          pipeline::TipoMidiaPipeline::Imagem => {
+            let Some(magick) = magick.clone() else {
+              ok_geral = false;
+              continue;
+            };
+            let chave = item
+              .formato_imagem
+              .as_deref()
+              .map(image_formats::normalizar_chave)
+              .unwrap_or_else(|| formato_img_padrao.clone());
+            let ext = image_formats::extensao_de(&chave);
+            let saida = pipeline::caminho_saida_unico(&item.caminho, &destino, &ext);
+            let mut args: Vec<String> = vec![item.caminho.to_string_lossy().into_owned()];
+            let mut base_args = image_formats::argumentos_conversao(&chave, &OpcoesConversao {
+              qualidade: -1,
+              compressao: -1,
+              redimensionar: false,
+              largura: 0,
+              altura: 0,
+              manter_proporcao: true,
+              aplicar_alpha: true,
+              cor_fundo: "#FFFFFF".into(),
+              reduzir_cores: 0,
+              remover_metadados: limpar_metadados_img,
+              progressivo: false,
+              sem_perda: false,
+            });
+            // garantir strip/metadata conforme toggle (argumentos_conversao já lida, mas reforçamos)
+            if limpar_metadados_img && !base_args.iter().any(|a| a == "-strip") {
+              base_args.push("-strip".into());
+            }
+            if !limpar_metadados_img {
+              base_args.retain(|a| a != "-strip");
+            }
+            args.extend(base_args);
+            args.push("-monitor".into());
+            args.push(saida.to_string_lossy().into_owned());
+            let ok = Self::executar_comando(magick, args, Arc::clone(&cancel), Arc::clone(&log), tx.clone());
+            if ok { processados += 1; } else { ok_geral = false; }
+          }
+        }
+      }
+
+      if cancel.load(Ordering::Relaxed) {
+        // Evento de cancelamento já é emitido pelo executor quando apropriado; só resumimos.
+        let _ = tx.send(Evento::Concluido(false, format!("Pipeline cancelado. {processados} de {total} processado(s).")));
+      } else {
+        let _ = tx.send(Evento::Concluido(
+          ok_geral,
+          if ok_geral {
+            format!("Media Pipeline concluído: {processados} arquivo(s) pronto(s).")
+          } else {
+            format!("Media Pipeline finalizado com erros: {processados} ok, {} com falha.", total.saturating_sub(processados + pulados))
+          },
+        ));
+      }
+    });
   }
 }
 
@@ -675,8 +909,50 @@ impl eframe::App for App {
     }
     self.atualizar_previews(ctx);
     self.analise.drenar(ctx);
-    self.cache_imagens.sincronizar(&self.caminhos_imagem);
+    // Mantém overrides apenas para itens que ainda existem na fila.
+    let ativos: std::collections::HashSet<PathBuf> = self.caminhos_imagem.iter().cloned().collect();
+    self.formatos_imagem_item.retain(|k, _| ativos.contains(k));
+    self.ajustes_imagem_item.retain(|k, _| ativos.contains(k));
+    if self
+      .imagem_editando
+      .as_ref()
+      .is_some_and(|p| !ativos.contains(p))
+    {
+      self.imagem_editando = None;
+    }
+        // Mantém overrides apenas para itens que ainda existem na fila de imagens.
+    let ativos: std::collections::HashSet<PathBuf> = self.caminhos_imagem.iter().cloned().collect();
+    self.formatos_imagem_item.retain(|k, _| ativos.contains(k));
+    self.ajustes_imagem_item.retain(|k, _| ativos.contains(k));
+    if self
+      .imagem_editando
+      .as_ref()
+      .is_some_and(|p| !ativos.contains(p))
+    {
+      self.imagem_editando = None;
+    }
+    // Sincroniza miniaturas para a aba Imagens e também para mídias presentes no Media Pipeline.
+    let mut caminhos_cache: Vec<PathBuf> = self.caminhos_imagem.clone();
+    let mut caminhos_video: Vec<PathBuf> = Vec::new();
+    for it in &self.pipeline_itens {
+      match it.tipo {
+        crate::pipeline::TipoMidiaPipeline::Imagem => {
+          if !caminhos_cache.iter().any(|p| p == &it.caminho) {
+            caminhos_cache.push(it.caminho.clone());
+          }
+        }
+        crate::pipeline::TipoMidiaPipeline::Video => {
+          if !caminhos_video.iter().any(|p| p == &it.caminho) {
+            caminhos_video.push(it.caminho.clone());
+          }
+        }
+      }
+    }
+    self.cache_videos_pipeline.definir_ffmpeg(self.dep_caminho(synapse_core::deps::Dependencia::Ffmpeg));
+    self.cache_imagens.sincronizar(&caminhos_cache);
     self.cache_imagens.drenar(ctx);
+    self.cache_videos_pipeline.sincronizar(&caminhos_video);
+    self.cache_videos_pipeline.drenar(ctx);
     if let Some(inicio) = self.analise_debounce {
       if inicio.elapsed() >= std::time::Duration::from_millis(450) {
         self.analise_debounce = None;
@@ -743,3 +1019,11 @@ fn main() -> eframe::Result<()> {
   };
   eframe::run_native("Synapse", opcoes, Box::new(|cc| Ok(Box::new(App::new(cc)))))
 }
+
+
+
+
+
+
+
+

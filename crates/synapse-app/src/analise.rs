@@ -99,6 +99,8 @@ pub struct Metadados {
   pub playlist_count: Option<usize>,
   pub formatos_video: usize,
   pub formatos_audio: usize,
+  pub tamanho_bytes: Option<u64>,
+  pub tamanho_aproximado_bytes: Option<u64>,
 }
 
 fn codec_presente(valor: Option<&str>) -> bool {
@@ -228,6 +230,132 @@ fn ler_numero(obj: &Value, chave: &str) -> Option<f64> {
   obj.get(chave).and_then(Value::as_f64)
 }
 
+fn ler_tamanho(obj: &Value) -> (Option<u64>, Option<u64>) {
+  let exato = obj
+    .get("filesize")
+    .and_then(Value::as_u64)
+    .or_else(|| obj.get("filesize_approx").and_then(Value::as_u64));
+  let aprox = obj.get("filesize_approx").and_then(Value::as_u64).or(exato);
+  (exato, aprox)
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct EstimativaTamanho {
+  pub origem_bytes: Option<u64>,
+  pub origem_aproximado: bool,
+  pub final_bytes: Option<u64>,
+  pub final_aproximado: bool,
+  pub observacao: String,
+}
+
+/// Estima tamanhos (origem/final) com base nos metadados e nas opções efetivas.
+pub fn estimar_tamanhos(
+  meta: Option<&Metadados>,
+  opcoes: &download_model::DownloadOpcoes,
+) -> EstimativaTamanho {
+  let origem_bytes = meta.and_then(|m| m.tamanho_bytes.or(m.tamanho_aproximado_bytes));
+  let origem_aproximado =
+    meta.is_some_and(|m| m.tamanho_bytes.is_none() && m.tamanho_aproximado_bytes.is_some());
+  let dur = meta.and_then(|m| m.duration).filter(|d| *d > 0.0);
+  estimar_tamanhos_dados(origem_bytes, origem_aproximado, dur, opcoes)
+}
+
+/// Variante usada quando só temos origem/duração (ex.: item da fila).
+pub fn estimar_tamanhos_dados(
+  origem_bytes: Option<u64>,
+  origem_aproximado: bool,
+  dur: Option<f64>,
+  opcoes: &download_model::DownloadOpcoes,
+) -> EstimativaTamanho {
+
+  // Final: quando não há recodificação, tende a acompanhar a origem.
+  let remux_sem_recodificar = !opcoes.exige_ffmpeg()
+    || (opcoes.metodo == MetodoDownload::YtDlpFfmpeg
+      && opcoes.modo_conteudo == ModoConteudo::Video
+      && opcoes.codec_video == synapse_core::catalog::CodecVideo::Original
+      && opcoes.codec_audio == synapse_core::catalog::CodecAudio::Original
+      && matches!(opcoes.resolucao, download_model::EscolhaResolucao::Original)
+      && matches!(opcoes.fps, download_model::EscolhaFps::Original));
+
+  if remux_sem_recodificar {
+    return EstimativaTamanho {
+      origem_bytes,
+      origem_aproximado,
+      final_bytes: origem_bytes,
+      final_aproximado: true,
+      observacao: if opcoes.exige_ffmpeg() { "final ~ origem (remux/cópia)".into() } else { "final = origem (sem recodificação)".into() },
+    };
+  }
+
+  // CBR por taxa de bits (vídeo) quando duração conhecida.
+  if let Some(dur) = dur {
+    if opcoes.modo_conteudo == ModoConteudo::Audio || opcoes.modo_perfil() && opcoes.perfil_formato_ref().somente_audio {
+      // áudio-only: estimar por bitrate de áudio quando definido
+      if let Some((_, _, _)) = synapse_core::catalog::faixa_audio(opcoes.codec_audio) {
+        let kbps = opcoes.qualidade_audio.max(0) as f64;
+        if kbps > 0.0 && opcoes.qualidade_audio_definida {
+          let bytes = ((kbps * 1000.0 / 8.0) * dur) as u64;
+          return EstimativaTamanho { origem_bytes, origem_aproximado, final_bytes: Some(bytes), final_aproximado: true, observacao: "estimativa por bitrate de áudio".into() };
+        }
+      }
+    } else if opcoes.modo_qualidade_video == download_model::ModoQualidadeVideo::TaxaBits && opcoes.taxa_bits_video > 0 {
+      let v_kbps = opcoes.taxa_bits_video as f64;
+      let a_kbps = if opcoes.qualidade_audio_definida { opcoes.qualidade_audio.max(0) as f64 } else { 192.0 };
+      let bytes = (((v_kbps + a_kbps) * 1000.0 / 8.0) * dur) as u64;
+      return EstimativaTamanho { origem_bytes, origem_aproximado, final_bytes: Some(bytes), final_aproximado: true, observacao: "estimativa por taxa de bits".into() };
+    }
+
+    // Perfil de editor: áudio-only já tratado; para vídeo mezzanine/CRF é variável.
+    if opcoes.modo_perfil() {
+      let f = opcoes.perfil_formato_ref();
+      if f.somente_audio {
+        // tentar pelo caption/params
+        let a = opcoes.perfil_audio_ref();
+        let kbps = extrair_kbps_de_texto(a.params).or_else(|| extrair_kbps_de_texto(a.caption));
+        if let Some(kbps) = kbps {
+          let bytes = ((kbps * 1000.0 / 8.0) * dur) as u64;
+          return EstimativaTamanho { origem_bytes, origem_aproximado, final_bytes: Some(bytes), final_aproximado: true, observacao: "estimativa por bitrate do perfil".into() };
+        }
+        // WAV PCM
+        if a.params.contains("pcm_s16le") {
+          let bytes = (dur * 192_000.0) as u64; // 48kHz stereo 16-bit approx
+          return EstimativaTamanho { origem_bytes, origem_aproximado, final_bytes: Some(bytes), final_aproximado: true, observacao: "estimativa PCM (aprox.)".into() };
+        }
+        if a.params.contains("pcm_s24le") {
+          let bytes = (dur * 288_000.0) as u64;
+          return EstimativaTamanho { origem_bytes, origem_aproximado, final_bytes: Some(bytes), final_aproximado: true, observacao: "estimativa PCM (aprox.)".into() };
+        }
+        if a.params.contains("flac") {
+          let bytes = (dur * 96_000.0) as u64;
+          return EstimativaTamanho { origem_bytes, origem_aproximado, final_bytes: Some(bytes), final_aproximado: true, observacao: "estimativa FLAC (aprox.)".into() };
+        }
+      }
+      return EstimativaTamanho { origem_bytes, origem_aproximado, final_bytes: None, final_aproximado: true, observacao: "final varia (perfil/codec de edição)".into() };
+    }
+  }
+
+  EstimativaTamanho {
+    origem_bytes,
+    origem_aproximado,
+    final_bytes: None,
+    final_aproximado: true,
+    observacao: if dur.is_none() { "duração desconhecida".into() } else { "final varia (CRF/qualidade)".into() },
+  }
+}
+
+fn extrair_kbps_de_texto(texto: &str) -> Option<f64> {
+  let lower = texto.to_ascii_lowercase();
+  // procura padrões como "320k", "192k"
+  for token in lower.replace('/', " ").replace('-', " ").split_whitespace() {
+    if let Some(num) = token.strip_suffix('k') {
+      if let Ok(v) = num.parse::<f64>() {
+        if (32.0..=5000.0).contains(&v) { return Some(v); }
+      }
+    }
+  }
+  None
+}
+
 /// Interpreta a saída JSON do probe `yt-dlp --dump-single-json`.
 /// Fonte única para análise prévia e fila.
 pub fn interpretar_json(bytes: &[u8]) -> Result<Metadados, String> {
@@ -342,6 +470,37 @@ pub fn interpretar_json(bytes: &[u8]) -> Result<Metadados, String> {
   let vcodec = vcodec.filter(|c| codec_presente(Some(c)));
   let acodec = acodec.filter(|c| codec_presente(Some(c)));
 
+  let (tamanho_bytes, mut tamanho_aproximado_bytes) = ler_tamanho(&valor);
+  if tamanho_bytes.is_none() && tamanho_aproximado_bytes.is_none() {
+    // Tenta requested_formats/formats para obter um tamanho útil quando a raiz não traz.
+    if let Some(req) = valor.get("requested_formats").and_then(Value::as_array) {
+      let mut soma: u64 = 0;
+      let mut algum = false;
+      for f in req {
+        let (e, a) = ler_tamanho(f);
+        if let Some(v) = e.or(a) {
+          soma = soma.saturating_add(v);
+          algum = true;
+        }
+      }
+      if algum {
+        tamanho_aproximado_bytes = Some(soma);
+      }
+    }
+    if tamanho_bytes.is_none() && tamanho_aproximado_bytes.is_none() {
+      if let Some(formats) = valor.get("formats").and_then(Value::as_array) {
+        let melhor = formats
+          .iter()
+          .filter_map(|f| {
+            let (e, a) = ler_tamanho(f);
+            e.or(a)
+          })
+          .max();
+        tamanho_aproximado_bytes = melhor;
+      }
+    }
+  }
+
   Ok(Metadados {
     titulo: ler_texto(&valor, "title"),
     _type: ler_texto(&valor, "_type"),
@@ -363,6 +522,8 @@ pub fn interpretar_json(bytes: &[u8]) -> Result<Metadados, String> {
     playlist_count,
     formatos_video,
     formatos_audio,
+    tamanho_bytes,
+    tamanho_aproximado_bytes,
   })
 }
 
@@ -1065,10 +1226,11 @@ impl Analise {
     let mantem_audio_origem = opcoes.metodo == MetodoDownload::YtDlp
       && opcoes.modo_conteudo == ModoConteudo::Audio
       && opcoes.codec_audio == CodecAudio::Original;
+    let ext_final = opcoes.extensao_final();
     let extensao = if mantem_audio_origem {
       meta.and_then(|m| m.ext.as_deref()).unwrap_or("origem")
     } else {
-      opcoes.extensao_final()
+      &ext_final
     };
     let base = match opcoes.escolha_nome {
       EscolhaNome::YtDlp => match meta {

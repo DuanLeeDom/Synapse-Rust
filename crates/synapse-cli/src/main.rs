@@ -34,6 +34,15 @@ enum Comando {
     pasta: Option<PathBuf>,
     #[arg(long, default_value = "yt-dlp-ffmpeg")]
     metodo: String,
+    /// Índice ou id do perfil de editor (para --metodo perfil-editor)
+    #[arg(long)]
+    perfil: Option<String>,
+    /// Índice do formato dentro do perfil de editor
+    #[arg(long, default_value_t = 0)]
+    formato_perfil: usize,
+    /// Índice da opção de áudio dentro do formato
+    #[arg(long, default_value_t = 0)]
+    audio_perfil: usize,
     #[arg(long)]
     audio: bool,
     #[arg(long, default_value = "mkv")]
@@ -110,6 +119,9 @@ fn main() -> Result<()> {
       url,
       pasta,
       metodo,
+      perfil,
+      formato_perfil,
+      audio_perfil,
       audio,
       container,
       codec_video,
@@ -130,8 +142,19 @@ fn main() -> Result<()> {
         metodo: match metodo.as_str() {
           "yt-dlp" => MetodoDownload::YtDlp,
           "yt-dlp-ffmpeg" => MetodoDownload::YtDlpFfmpeg,
-          other => bail!("método desconhecido: {other} (use yt-dlp ou yt-dlp-ffmpeg)"),
+          "perfil-editor" => MetodoDownload::PerfilEditor,
+          other => bail!("método desconhecido: {other} (use yt-dlp, yt-dlp-ffmpeg ou perfil-editor)"),
         },
+        perfil_editor: match perfil.as_deref() {
+          None => 0,
+          Some(id) => video_proc::perfis()
+            .iter()
+            .position(|p| p.id == id)
+            .or_else(|| id.parse::<usize>().ok())
+            .context("perfil de editor desconhecido (use --perfil <id|índice>)")?,
+        },
+        perfil_formato: formato_perfil,
+        perfil_audio: audio_perfil,
         modo_conteudo: if audio {
           ModoConteudo::Audio
         } else {
@@ -150,7 +173,7 @@ fn main() -> Result<()> {
       std::fs::create_dir_all(&o.pasta)?;
       std::fs::create_dir_all(o.pasta_temporaria())?;
 
-      let intermediate = o.metodo == MetodoDownload::YtDlpFfmpeg;
+      let intermediate = o.exige_ffmpeg();
       let args = o.montar_ytdlp(
         &cfg.comando_cookies(),
         ffmpeg.as_deref().and_then(Path::parent),
